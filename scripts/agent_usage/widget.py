@@ -5,6 +5,7 @@ it is only displayed, never executed, and links are limited to x.com.
 """
 
 import contextlib
+import copy
 import fcntl
 import json
 import math
@@ -14,7 +15,7 @@ import statistics
 import subprocess
 import time
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 
 import localization
@@ -142,44 +143,61 @@ def copilot_month():
     return github_month() if os.environ.get("LIMITS_GITHUB_FALLBACK", "1") == "1" else None
 
 
-def limits():
+def limits(progress=None):
     """Return subscriptions and saved resets reported by the accounts themselves."""
+    found_subs, found_saved = {}, {}
+
+    def snapshot():
+        subs = [copy.deepcopy(found_subs[k]) for k in ("codex", "claude", "agy") if k in found_subs]
+        saved = {k: copy.deepcopy(found_saved[k]) for k in ("codex", "claude", "copilot") if k in found_saved}
+        return subs, saved
+
     with ThreadPoolExecutor(4) as pool:
-        codex = pool.submit(codexbar, "codex", "oauth")
-        # Only OAuth reports saved Claude resets. It needs a one-time approval in CodexBar.
-        claude = pool.submit(
-            lambda: codexbar("claude", "oauth") or codexbar("claude", "cli")
-        )
-        agy = pool.submit(codexbar, "antigravity")
-        copilot = pool.submit(copilot_month)
-    subs, saved = [], {}
-    for key, name, label, row in (
-        ("codex", "Codex", "Codex", codex.result()),
-        ("claude", "Claude", "Claude Pro", claude.result()),
-    ):
-        if not row:
-            continue
-        usage = row["usage"]
-        sub = subscription(name, label, usage.get("secondary"), usage.get("primary"))
-        if sub:
-            subs.append(sub)
-        credit = row.get("resetCredits")
-        if isinstance(credit, dict) and isinstance(credit.get("available"), int):
-            saved[key] = {
-                "count": credit["available"],
-                "until": epoch(credit.get("nextExpiresAt")),
-            }
-    if row := agy.result():
-        extra = {
-            w.get("id", "").removeprefix("antigravity-quota-summary-"): w.get("window")
-            for w in row["usage"].get("extraRateWindows") or []
+        tasks = {
+            pool.submit(codexbar, "codex", "oauth"): ("codex", "Codex", "Codex"),
+            # Only OAuth reports saved Claude resets. It needs a one-time approval in CodexBar.
+            pool.submit(
+                lambda: codexbar("claude", "oauth") or codexbar("claude", "cli")
+            ): ("claude", "Claude", "Claude Pro"),
+            pool.submit(codexbar, "antigravity"): ("agy", None, None),
+            pool.submit(copilot_month): ("copilot", None, None),
         }
-        gemini = subscription("Gemini · AG", "Gemini", extra.get("gemini-weekly"), extra.get("gemini-5h"))
-        if gemini:
-            subs.append(gemini)
-    if monthly := copilot.result():
-        saved["copilot"] = monthly
-    return subs, saved
+        for future in as_completed(tasks):
+            key, name, label = tasks[future]
+            result = future.result()
+            updated = False
+            if key in ("codex", "claude"):
+                if not result:
+                    continue
+                usage = result["usage"]
+                sub = subscription(name, label, usage.get("secondary"), usage.get("primary"))
+                if sub:
+                    found_subs[key] = sub
+                    updated = True
+                credit = result.get("resetCredits")
+                if isinstance(credit, dict) and isinstance(credit.get("available"), int):
+                    found_saved[key] = {
+                        "count": credit["available"],
+                        "until": epoch(credit.get("nextExpiresAt")),
+                    }
+                    updated = True
+            elif key == "agy":
+                if not result:
+                    continue
+                extra = {
+                    w.get("id", "").removeprefix("antigravity-quota-summary-"): w.get("window")
+                    for w in result["usage"].get("extraRateWindows") or []
+                }
+                gemini = subscription("Gemini · AG", "Gemini", extra.get("gemini-weekly"), extra.get("gemini-5h"))
+                if gemini:
+                    found_subs[key] = gemini
+                    updated = True
+            elif key == "copilot" and result:
+                found_saved[key] = result
+                updated = True
+            if updated and progress is not None:
+                progress(*snapshot())
+    return snapshot()
 
 
 # --- forecast ---------------------------------------------------------------
@@ -227,7 +245,7 @@ def daily_rate(samples, week, now):
     return max(rates, default=None)
 
 
-def forecast(samples, window, now, scheduled=None, *, session=False):
+def forecast(samples, window, now, scheduled=None, *, session=False, jitter=0):
     """Project recent rates to the same (possibly conditional) deadline."""
     used, reset = window["used"], window["reset"]
     if used >= 100:
@@ -237,7 +255,7 @@ def forecast(samples, window, now, scheduled=None, *, session=False):
     early = bool(scheduled and now < scheduled < reset)
     target = scheduled if early else reset
     periods = (recent_pace.TEN_MINUTES, 1, 4) + (() if session else (24,))
-    estimates = recent_pace.rates(samples, now, used, reset, periods)
+    estimates = recent_pace.rates(samples, now, used, reset, periods, jitter=jitter)
     for item in estimates:
         rate = item["perHour"]
         item.update(level="ok", text=tr("collector_no_estimate"))
@@ -284,7 +302,10 @@ def update_estimates(data, old, samples):
         if ts <= now:
             rows.append([ts, window["used"], window.get("reset")])
         series[key] = rows[-1500:]
-        return forecast(series[key], window, ts, scheduled, session=period == SESSION)
+        # Antigravity can revise Gemini usage slightly in either direction.
+        # Keep the actual readings for routing and reset detection.
+        jitter = 2 if key in ("Gemini · AG", "Gemini · AG/5h") else 0
+        return forecast(series[key], window, ts, scheduled, session=period == SESSION, jitter=jitter)
 
     for sub in data["subs"]:
         name, ts = sub["name"], sub["ts"]
@@ -304,6 +325,63 @@ def update_estimates(data, old, samples):
                          if r.get("name") == "Copilot" and r.get("scheduled")), None)
         fresh = month["ts"] == now and not month.get("monitorOnly", True)
         month["forecast"] = estimate(key, month, month["ts"], scheduled=deadline if fresh else None)
+
+    # A provider may omit one window on the first poll after login. Retain its
+    # measurements without claiming a new sample or routing against a missing limit.
+    for key, rows in previous.items():
+        if key in series or not isinstance(rows, list):
+            continue
+        if key.removesuffix("/5h") not in INSTANCES and not key.startswith("Copilot/"):
+            continue
+        kept = [r for r in rows[-1500:] if isinstance(r, (list, tuple)) and len(r) == 3
+                and type(r[0]) in (int, float) and now - recent_pace.LOOKBACK <= r[0] <= now
+                and type(r[2]) in (int, float) and r[2] > now]
+        if kept:
+            series[key] = kept
+
+
+def previous_report(path, history_path):
+    """Keep the numeric history usable even when the presentation file is unavailable."""
+    try:
+        old = json.loads(path.read_bytes())
+        if not isinstance(old, dict):
+            old = {}
+    except (OSError, ValueError):
+        old = {}
+    if not isinstance(old.get("paceHistory"), dict) or not old["paceHistory"]:
+        old["paceHistory"] = {}
+        with contextlib.suppress(OSError, ValueError):
+            saved = json.loads(history_path.read_bytes())
+            if isinstance(saved, dict):
+                old["paceHistory"] = saved
+    return old
+
+
+def partial_report(old, subs, accounts, samples, now):
+    """Show completed providers without advancing history, alerts or routing."""
+    previous = {s["name"]: s for s in old.get("subs", [])}
+    live = [dict(s, ts=now) for s in subs]
+    for sub in live:
+        cached = previous.get(sub["name"], {})
+        early = cached.get("earlyReset")
+        if (early and now < early < (sub["week"].get("reset") or 0)
+                and cached["week"].get("reset") == sub["week"].get("reset")
+                and sub["week"]["used"] >= cached["week"]["used"]):
+            sub["earlyReset"] = early
+    report = {"updated": now, "subs": live, "news": old.get("news", []),
+              "saved": old.get("saved", []), "cadence": old.get("cadence", [])}
+    if accounts.get("copilot"):
+        report["copilot"] = dict(accounts["copilot"], ts=now, monitorOnly=True)
+    update_estimates(report, old, samples)
+    report.pop("paceHistory")
+    previous.update((s["name"], s) for s in live)
+    report["subs"] = [previous[name] for name in INSTANCES if name in previous]
+    for key in ("copilot", "warning", "predictions", "messages"):
+        if key in old and key not in report:
+            report[key] = old[key]
+    report["previewAt"] = now
+    report["updated"] = old.get("updated", now)
+    return report
 
 
 def history():
@@ -899,17 +977,23 @@ def zen_warning(now, directory):
     return tr("collector_zen_stale")
 
 
-def collect_sources():
+def collect_sources(progress=None):
     if os.environ.get("LIMITS_RESET_NEWS") == "0":
-        subs, accounts = limits()
+        subs, accounts = limits() if progress is None else limits(progress=progress)
         return subs, accounts, {}, None, {}
     with ThreadPoolExecutor(5) as pool:
         feeds = {name: pool.submit(fetch, PROFILE_URL.format(uid))
                  for name, (_, uid, _) in PROFILES.items()}
         catalog = pool.submit(fetch, CATALOG)
-        statuses = dict(zip(STATUS, pool.map(fetch, STATUS.values()), strict=True))
-        subs, accounts = limits()
-    return subs, accounts, statuses, catalog.result(), {k: v.result() for k, v in feeds.items()}
+        status_futures = {name: pool.submit(fetch, url) for name, url in STATUS.items()}
+        subs, accounts = limits() if progress is None else limits(progress=progress)
+    return (
+        subs,
+        accounts,
+        {k: v.result() for k, v in status_futures.items()},
+        catalog.result(),
+        {k: v.result() for k, v in feeds.items()},
+    )
 
 
 def main():
@@ -921,15 +1005,21 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        subs, accounts, statuses, catalog, feeds = collect_sources()
+        history_path = DATA / "pace-history.json"
+        preview = DATA / "widget-live.json"
+        old = previous_report(OUT, history_path)
+        old["news"] = list(cached_news(old))
+        samples = history()
+
+        def progress(subs, accounts):
+            report = partial_report(old, subs, accounts, samples, time.time())
+            with contextlib.suppress(OSError):
+                write(preview, json.dumps(localization.snapshot(report), ensure_ascii=False))
+
+        subs, accounts, statuses, catalog, feeds = collect_sources(progress)
         now = time.time()
         statuses.update(local_announcements(now))
-        try:
-            old = json.loads(OUT.read_text())
-        except (OSError, ValueError):
-            old = {}
-        old["news"] = list(cached_news(old))
-        data = build(old, subs, accounts, statuses, catalog, history(), now)
+        data = build(old, subs, accounts, statuses, catalog, samples, now)
         history_rows = list(recent(catalog, now)) if catalog else []
         if not feeds:
             data["warning"] = None
@@ -946,6 +1036,10 @@ def main():
             data["warning"] = joined([warning, data["warning"]])
         write(OUT, json.dumps(localization.snapshot(data), ensure_ascii=False))
         write(USAGE, json.dumps(usage_file(data)))
+        with contextlib.suppress(OSError):
+            write(history_path, json.dumps(data["paceHistory"], separators=(",", ":")))
+        with contextlib.suppress(OSError):
+            preview.unlink(missing_ok=True)
         rows = [r for r in data["news"] if r.get("title")]
         rows += history_rows
         if catalog or SEEN.exists():  # The first run needs the history to stay quiet.

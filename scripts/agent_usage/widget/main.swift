@@ -65,6 +65,7 @@ struct Report: Decodable {
     struct Cadence: Decodable { let name: String; let ago: Double; let typical: Double; let url: String? }
     let updated: Double
     var uiLanguage: String?
+    var previewAt: Double?
     let subs: [Sub], saved: [Saved], news: [News], cadence: [Cadence]
     let warning: String?
     var predictions: PredictionReport?
@@ -88,6 +89,20 @@ final class Model: PanelModel {
     let projects: Projects
 
     init(projects: Projects = Projects()) { self.projects = projects }
+    private var watcher: DispatchSourceFileSystemObject?
+    deinit { watcher?.cancel() }
+
+    // Both files arrive by atomic rename. Watch their directory, not the old inode.
+    func watchReports(in directory: URL) {
+        guard watcher == nil else { return }
+        let fd = open(directory.path, O_EVTONLY | O_CLOEXEC)
+        guard fd >= 0 else { return }  // The normal timer remains a fallback.
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in self?.loadReports(in: directory) }
+        source.setCancelHandler { close(fd) }
+        watcher = source
+        source.resume()
+    }
     @Published var projectsExpanded = UserDefaults.standard.object(forKey: "projectsExpanded") as? Bool ?? true {
         didSet { UserDefaults.standard.set(projectsExpanded, forKey: "projectsExpanded") }
     }
@@ -127,6 +142,34 @@ final class Model: PanelModel {
         else { objectWillChange.send() }
     }
 
+    private var completed: Data?
+    private var completedAt: Double = 0
+    private var lastPreview: Data?
+    func loadReports(in directory: URL) {
+        let time = Date().timeIntervalSince1970
+        if let data = try? Data(contentsOf: directory.appendingPathComponent("widget.json")), data != completed {
+            accept(data)
+            if snapshot == data {
+                completed = data
+                completedAt = report?.updated ?? 0
+                now = time
+            }
+        }
+        let preview = try? Data(contentsOf: directory.appendingPathComponent("widget-live.json"))
+        if let data = preview, data != lastPreview {
+            lastPreview = data
+            if let date = try? JSONDecoder().decode(Report.self, from: data).previewAt,
+               date > completedAt, time - date >= 0, time - date < 200 {
+                accept(data)
+                now = time
+            }
+        }
+        if let date = report?.previewAt, preview == nil || time - date >= 200 {
+            if let completed { accept(completed) }
+        }
+        if preview == nil { lastPreview = nil }
+    }
+
     override func load() {
         now = Date().timeIntervalSince1970
         // Read the volume holding the user's projects even if the quota collector is offline.
@@ -134,8 +177,7 @@ final class Model: PanelModel {
         freeBytes = try? home.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
         if let data = try? Data(contentsOf: folder.appendingPathComponent("disk.json")),
            let fresh = try? JSONDecoder().decode(DiskReport.self, from: data) { disk = fresh }
-        if let data = try? Data(contentsOf: folder.appendingPathComponent("widget.json")),
-           data != snapshot { accept(data) }
+        loadReports(in: folder)
     }
 
     // Starts the collector and waits for its next result. If it is already running, that run counts.
@@ -150,9 +192,9 @@ final class Model: PanelModel {
         let started = Date().timeIntervalSince1970
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
             guard let self else { return timer.invalidate() }
-            self.load()
+            self.loadReports(in: folder)
             // Two attempts for Claude, 90 seconds each, is the longest possible run.
-            if (self.report?.updated ?? 0) > started || self.now - started > 200 {
+            if self.completedAt > started || Date().timeIntervalSince1970 - started > 200 {
                 self.refreshing = false
                 timer.invalidate()
             }
@@ -601,6 +643,7 @@ final class App: FloatingPanelHost {
 try testPanel()
 #else
 let model = Model()
+model.watchReports(in: folder)
 let delegate = App(model: model, anchor: .topRight, defaultHotZone: .rightEdge, defaultEdgeMode: .sticky, interval: 30) { host in
     Panel(model: model, hide: host.hidePanel, quit: host.quit)
 }

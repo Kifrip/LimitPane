@@ -79,6 +79,7 @@ func testPanel() throws {
     UserDefaults.standard.removeObject(forKey: "showDeadline")
     let model = Model(projects: projects)
     try testLanguages(in: dir, model: model)
+    try testLiveReadings(in: dir, projects: projects)
     precondition(!model.showDeadline)
     model.showDeadline.toggle()
     precondition(Model(projects: projects).showDeadline)
@@ -391,6 +392,44 @@ func testPanel() throws {
     }
 }
 
+
+private func testLiveReadings(in dir: URL, projects: Projects) throws {
+    let location = dir.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: location, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: location) }
+    let final = location.appendingPathComponent("widget.json")
+    let live = location.appendingPathComponent("widget-live.json")
+    let now = Date().timeIntervalSince1970
+    func write(_ file: URL, at: Double, preview: Double? = nil, label: String) throws {
+        var fields: [String: Any] = ["updated": at, "uiLanguage": "en", "subs": [], "saved": [],
+                                     "news": [], "cadence": [], "warning": label]
+        fields["previewAt"] = preview
+        try JSONSerialization.data(withJSONObject: fields).write(to: file, options: .atomic)
+    }
+    let model = Model(projects: projects)
+    try write(final, at: now - 60, label: "saved")
+    try write(live, at: now - 300, preview: now - 250, label: "expired")
+    model.loadReports(in: location)
+    precondition(model.report?.warning == "saved")
+    model.watchReports(in: location)
+    let start = Date()
+    let observation = model.$report.sink { value in
+        if value?.warning == "live" { CFRunLoopStop(CFRunLoopGetMain()) }
+    }
+    try write(live, at: now - 60, preview: now - 1, label: "live")
+    CFRunLoopRunInMode(.defaultMode, 2, false)
+    observation.cancel()
+    precondition(model.report?.warning == "live" && model.report?.updated == now - 60)
+    print("Atomic preview delivery in milliseconds", 1000 * Date().timeIntervalSince(start))
+    model.languageChanged()
+    precondition(model.report?.previewAt != nil)
+    try write(final, at: now, label: "final")
+    model.loadReports(in: location)
+    precondition(model.report?.warning == "final" && model.report?.previewAt == nil)
+    let reopened = Model(projects: projects)
+    reopened.loadReports(in: location)
+    precondition(reopened.report?.warning == "final")
+}
 
 private func testLanguages(in dir: URL, model: Model) throws {
     let host = App(model: model, anchor: .topRight, interval: 30) { _ in Panel(model: model) }

@@ -12,7 +12,7 @@ def _number(value):
     return type(value) in (int, float) and abs(value) <= float_info.max
 
 
-def rates(rows, now, used, reset, hours=(1, 4)):
+def rates(rows, now, used, reset, hours=(1, 4), *, jitter=0):
     """Return rates in percentage points per observed hour in this quota period."""
     result = [{"hours": h, "span": 0, "perHour": None} for h in hours]
     if rows is None or not (_number(now) and _number(used) and 0 <= used <= 100
@@ -35,18 +35,29 @@ def rates(rows, now, used, reset, hours=(1, 4)):
             history[age] = None
 
     points = [(0, used)]
+    # Walking backwards, bound each earlier peak against every newer low.
+    low = used
     previous_end = reset
     for age in sorted(history):
         if history[age] is None:
             continue
         value, end = history[age]
-        newer_age, newer_value = points[-1]
+        newer_age = points[-1][0]
         if (end is None or end <= now or abs(end - reset) >= 600
                 or abs(end - previous_end) >= 600 or age - newer_age > MAX_GAP
-                or value > newer_value):
+                or value > low + jitter or (low == 0 and value > 0)):
             break
         points.append((age, value))
+        low = min(low, value)
         previous_end = end
+
+    if jitter:
+        # A rebound up to an earlier peak is not new consumption.
+        peak = 0
+        for i in reversed(range(len(points))):
+            age, value = points[i]
+            peak = min(used, max(peak, value))
+            points[i] = (age, peak)
 
     for window in result:
         limit = window["hours"] * HOUR

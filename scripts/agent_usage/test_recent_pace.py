@@ -2,7 +2,7 @@
 
 import unittest
 
-from recent_pace import rates
+from recent_pace import TEN_MINUTES, rates
 
 NOW = 1_800_000_000
 RESET = NOW + 86400
@@ -13,6 +13,31 @@ def sample(minutes, used, end=RESET):
 
 
 class RecentPace(unittest.TestCase):
+    def test_jitter_rebound_is_flat_across_both_windows(self):
+        rows = [sample(m, v) for m, v in [(65, 12), (60, 10), (30, 11),
+                                          (15, 12), (10, 10), (5, 11)]]
+        original = rows.copy()
+        windows = (TEN_MINUTES, 1)
+        for used in (10, 11, 12, 13):
+            with self.subTest(used=used):
+                gain = max(0, used - 12)
+                self.assertEqual(rates(rows, NOW, used, RESET, windows, jitter=2), [
+                    {"hours": TEN_MINUTES, "span": 600, "perHour": gain * 6},
+                    {"hours": 1, "span": 3600, "perHour": gain},
+                ])
+        self.assertEqual(rows, original)
+        self.assertEqual(rates(rows, NOW, 12, RESET, windows), [
+            {"hours": TEN_MINUTES, "span": 600, "perHour": 12},
+            {"hours": 1, "span": 600, "perHour": None},
+        ])
+
+    def test_jitter_stops_at_zero_or_cumulative_drop(self):
+        for values, expected in [((2, 0, 1, 1), 1.5), ((12, 11, 10, 9), 0)]:
+            with self.subTest(values=values):
+                rows = [sample(m, v) for m, v in zip((60, 40, 20), values)]
+                self.assertEqual(rates(rows, NOW, values[-1], RESET, (1,), jitter=2),
+                                 [{"hours": 1, "span": 2400, "perHour": expected}])
+
     def test_sparse_bootstrap_then_recent_spike(self):
         rows = [sample(m, 10) for m in range(260, 19, -40)]
         rows.extend(sample(m, 10) for m in range(18, 0, -3))

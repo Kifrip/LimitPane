@@ -54,6 +54,8 @@ For example, to check quotas without the public news feeds or the extra GitHub c
 
 ## Read the panel
 
+Providers and news feeds start in parallel. Each quota appears as soon as its provider responds, while slower providers keep their previous readings. The panel watches for changes and also checks periodically. Only completed polls update the history, notifications and local routing feed.
+
 Click the **clock** next to Refresh in the expanded panel to switch between two views. The choice persists across tabs and launches.
 
 - **Compare rates** (default) shows recent usage over several periods.
@@ -82,7 +84,7 @@ Right-click the panel and choose **Language**. **System Default** follows your m
 - The collector fetches public news from [Codex Resets](https://codex-resets.com/), [Claude Resets](https://claude-resets.com/) and public X profiles via [FxTwitter](https://github.com/FxEmbed/FxEmbed). Data from [Gemini Resets](https://gemini-resets.com/) is used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). LimitPane summarizes and reformats reset information for the panel and local notifications. These are third-party services. They receive normal network requests, without your quota history or chat data.
 - Disk sampling reads volume and swap counters and periodically measures selected developer folders. The optional T3 integration reads local SQLite metadata in read-only mode. The panel can display chat titles, project names and personal notes. Check screenshots before sharing them.
 - No hosted service is required. The `usage.json` feed for local tools stays on your Mac. The optional [t3-autopilot](https://github.com/pablosalme/t3-autopilot) integration checks the age of a local Zen policy if installed.
-- Forecasts build their own history in `widget.json`. An existing `quotas.jsonl` can seed older observations for the offline `check_forecast.py` diagnostic. An optional `confirmed-resets.json` can supply manually verified events. The menu shows a detailed report only if a separate tool has written `index.html`. None of these files is required.
+- Forecasts build their own history in `widget.json`. A numeric backup in `pace-history.json` restores recent samples across restarts if the report is unavailable. The temporary `widget-live.json` holds updates in progress. A missing window can return without losing its observations. Gemini forecasts tolerate small usage corrections of up to two percentage points within one window. Raw percentages stay unchanged. A reset to zero, a larger drop or a long gap starts a new trend. An existing `quotas.jsonl` can seed older observations for the offline `check_forecast.py` diagnostic. An optional `confirmed-resets.json` can supply manually verified events. The menu shows a detailed report only if a separate tool has written `index.html`. None of these files is required.
 - The tests use artificial inputs by default. Keep the optional local preview flags private. They can read real T3 or quota data and save screenshots.
 
 ## License and credits

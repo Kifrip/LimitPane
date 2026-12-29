@@ -80,7 +80,7 @@ final class AppLanguage: ObservableObject {
     func translatedReport(_ data: Data) -> Data? {
         guard var fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         // Avoid traversing or re-encoding the collector's history and routing state.
-        let visible = ["updated", "subs", "saved", "news", "cadence", "warning", "predictions", "copilot", "messages"]
+        let visible = ["updated", "previewAt", "subs", "saved", "news", "cadence", "warning", "predictions", "copilot", "messages"]
         fields = fields.filter { visible.contains($0.key) }
         fields["uiLanguage"] = resolved
         return try? JSONSerialization.data(withJSONObject: translated(fields))

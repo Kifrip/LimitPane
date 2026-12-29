@@ -53,6 +53,65 @@ class Forecast(unittest.TestCase):
         self.assertEqual(result["text"], "0% ≈" + widget.day(NOW + 2 * DAY))
         self.assertEqual(widget.day(widget.datetime(2027, 1, 6, 9, 5).timestamp()), "Jan 6, 09:05")
 
+    def test_gemini_wobble_preserves_both_windows_but_not_real_resets(self):
+        def sub(name, used, end=NOW + 7200):
+            return {"name": name, "label": name, "week": week(used, 2),
+                    "short": {"used": used, "reset": end}}
+
+        old = {}
+        for i in range(12):
+            used = 41.5 if i != 10 else 41.2
+            old = widget.build(old, [sub("Codex", used), sub("Gemini · AG", used)], {}, {}, None,
+                               {}, NOW - (11-i)*180)
+        codex, gemini = old["subs"]
+        for field in ("shortForecast", "forecast"):
+            self.assertNotIn("estimates", codex[field])
+            self.assertEqual(gemini[field]["estimates"][0]["perHour"], 0)
+            self.assertEqual(gemini[field]["estimates"][1]["perHour"], 0)
+        self.assertEqual(old["paceHistory"]["Gemini · AG"][-2][1], 41.2)
+        reset = widget.build(old, [sub("Gemini · AG", 1)], {}, {}, None, {}, NOW + 180)
+        self.assertNotIn("estimates", reset["subs"][-1]["forecast"])
+
+    def test_history_survives_restart_missing_window_and_unreadable_report(self):
+        name = "Gemini · AG"
+        def read(old, offset, missing=False):
+            sub = {"name": name, "label": "Gemini", "week": week(30, 2),
+                   "short": None if missing else {"used": 45, "reset": NOW + 7200}}
+            return widget.build(old, [sub], {}, {}, None, {}, NOW + offset)
+
+        a = read({}, 0)
+        b = read(a, 1800)
+        c = read(json.loads(json.dumps(b)), 1980, missing=True)
+        self.assertEqual(c["paceHistory"][name + "/5h"], b["paceHistory"][name + "/5h"])
+        self.assertIsNone(c["subs"][0]["short"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path, backup = Path(tmp)/"widget.json", Path(tmp)/"pace-history.json"
+            backup.write_text(json.dumps(c["paceHistory"]))
+            for content in ("{", "{}", "null"):
+                path.write_text(content)
+                previous = widget.previous_report(path, backup)
+                new = read(previous, 2160)
+                self.assertEqual(new["subs"][0]["shortForecast"]["estimates"][1]["perHour"], 0)
+                self.assertEqual(new["subs"][0]["forecast"]["estimates"][1]["span"], 2160)
+            after_sleep = read(previous, 6000)
+            self.assertNotIn("estimates", after_sleep["subs"][0]["forecast"])
+            self.assertGreater(len(after_sleep["paceHistory"][name]), 1)
+
+    def test_partial_is_display_only_and_leaves_existing_readings_intact(self):
+        def sub(name, used):
+            return {"name": name, "label": name, "week": week(used, 2), "short": None}
+        old = widget.build({}, [sub("Codex", 10), sub("Claude", 40)], {}, {}, None, {}, NOW)
+        original = json.dumps(old)
+        fresh = sub("Codex", 14)
+        partial = widget.partial_report(old, [fresh], {}, {}, NOW+180)
+        self.assertEqual(partial["updated"], NOW)
+        self.assertEqual(partial["previewAt"], NOW+180)
+        self.assertEqual([(s["week"]["used"], s["ts"]) for s in partial["subs"]],
+                         [(14, NOW+180), (40, NOW)])
+        self.assertNotIn("paceHistory", partial)
+        self.assertNotIn("ts", fresh)
+        self.assertEqual(original, json.dumps(old))
+
     def test_fast_day_beats_slow_average(self):
         w = week(60, 3)
         rows = [(NOW - 1.5 * DAY, 20, w["reset"])]
@@ -406,6 +465,57 @@ class Limits(unittest.TestCase):
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0], ["codexbar", "usage", "--provider", "copilot", "--json"])
         self.assertEqual(run.call_args.kwargs["stdin"], widget.subprocess.DEVNULL)
+
+    def test_quotas_start_with_feeds_and_stream_before_slow_providers(self):
+        caller = threading.get_ident()
+        started = threading.Barrier(9, timeout=3)
+        first = threading.Event()
+        results = []
+        window = {"usedPercent": 15, "resetsAt": "2027-01-18T00:00:00Z"}
+
+        def fetch(url):
+            started.wait()
+            self.assertTrue(first.wait(timeout=3))
+            return url
+
+        def usage(provider, source=None):
+            started.wait()
+            if provider == "antigravity":
+                extra = {"id": "antigravity-quota-summary-gemini-weekly", "window": window}
+                return {"usage": {"extraRateWindows": [extra]}}
+            self.assertTrue(first.wait(timeout=3))
+            if provider == "copilot":
+                return {"usage": {"primary": window}}
+            return {"usage": {"secondary": window}, "resetCredits": {"available": 2}}
+
+        def progress(subs, accounts):
+            self.assertEqual(threading.get_ident(), caller)
+            results.append((subs, accounts))
+            first.set()
+
+        with mock.patch.dict(widget.os.environ, {"LIMITS_RESET_NEWS": "1"}), \
+                mock.patch.object(widget, "fetch", fetch), mock.patch.object(widget, "codexbar", usage):
+            subs, accounts, statuses, catalog, feeds = widget.collect_sources(progress)
+        self.assertEqual((statuses, catalog), (widget.STATUS, widget.CATALOG))
+        self.assertEqual(feeds, {n: widget.PROFILE_URL.format(i) for n, (_, i, _) in widget.PROFILES.items()})
+        self.assertEqual(len(results), 4)
+        self.assertEqual(results[0], ([subs[-1]], {}))
+        self.assertEqual(results[-1], (subs, accounts))
+        self.assertEqual([s["name"] for s in subs], ["Codex", "Claude", "Gemini · AG"])
+        self.assertEqual(list(accounts), ["codex", "claude", "copilot"])
+        results[0][0][0]["week"]["used"] = 99
+        self.assertEqual(subs[-1]["week"]["used"], 15)
+
+    def test_progress_with_news_disabled_and_missing_providers(self):
+        credit = {"usage": {"secondary": None}, "resetCredits": {"available": 2}}
+        progress = mock.Mock()
+        with mock.patch.dict(widget.os.environ, {"LIMITS_RESET_NEWS": "0", "LIMITS_GITHUB_FALLBACK": "0"}), \
+                mock.patch.object(widget, "fetch") as fetch, mock.patch.object(
+                    widget, "codexbar", lambda provider, *args: credit if provider == "codex" else None):
+            result = widget.collect_sources(progress)
+        fetch.assert_not_called()
+        progress.assert_called_once_with([], {"codex": {"count": 2, "until": None}})
+        self.assertEqual(result[2:], ({}, None, {}))
 
 
 class Build(unittest.TestCase):
