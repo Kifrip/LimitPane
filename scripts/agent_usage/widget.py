@@ -11,11 +11,13 @@ import json
 import math
 import os
 import re
+import selectors
 import statistics
 import subprocess
+import threading
 import time
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 
 import localization
@@ -71,10 +73,88 @@ def link(url):
 # --- limits -----------------------------------------------------------------
 
 
+class ClaudeReading(dict):
+    """The CLI can flush a complete result several seconds before it exits."""
+
+    def __init__(self, row, finished):
+        super().__init__(row)
+        self._finished = finished
+
+    def confirm(self):
+        return self._finished.result()
+
+
+def _claude_output(process, deadline, ready, finished):
+    """Read one bounded JSON document, even when it arrives in fragments without a newline."""
+    output = bytearray()
+    invalid = False
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise TimeoutError
+            chunk = process.stdout.read1(65536)
+            if not chunk:
+                break
+            if ready.done() or invalid:
+                # A second document or trailing garbage invalidates the preview.
+                invalid = invalid or bool(chunk.strip())
+                continue
+            output.extend(chunk)
+            if len(output) > 1024 * 1024:
+                invalid = True
+                continue
+            if not chunk.rstrip().endswith(b"]"):
+                continue
+            try:
+                rows = json.loads(output)
+            except (ValueError, RecursionError):
+                continue  # A split can land just after a nested array.
+            if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+                continue
+            row = rows[0]
+            if (row.get("provider") == "claude" and not row.get("error")
+                    and isinstance(row.get("usage"), dict)
+                    and window(row["usage"].get("secondary")) is not None
+                    and process.poll() in (None, 0)):
+                ready.set_result(ClaudeReading(row, finished))
+    status = process.wait(timeout=max(0, deadline - time.monotonic()))
+    return status == 0 and not invalid
+
+
+def claude_cli(cmd, timeout=90):
+    """Publish a validated preview while CodexBar closes its terminal normally."""
+    ready, finished = Future(), Future()
+
+    def read():
+        success = False
+        deadline = time.monotonic() + timeout
+        try:
+            with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as process:
+                try:
+                    success = _claude_output(process, deadline, ready, finished)
+                except (OSError, ValueError, OverflowError, subprocess.TimeoutExpired):
+                    if process.poll() is None:
+                        process.kill()
+        except OSError:
+            pass
+        finally:
+            finished.set_result(success)
+            if not ready.done():
+                ready.set_result(None)
+
+    threading.Thread(target=read, name="Claude CLI output").start()
+    return ready.result()
+
+
 def codexbar(provider, source=None):
     cmd = ["codexbar", "usage", "--provider", provider, "--json"]
     if source:
         cmd += ["--source", source]
+    if provider == "claude" and source == "cli":
+        return claude_cli(cmd)
     try:
         p = subprocess.run(
             cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -146,6 +226,7 @@ def copilot_month():
 def limits(progress=None):
     """Return subscriptions and saved resets reported by the accounts themselves."""
     found_subs, found_saved = {}, {}
+    pending = None
 
     def snapshot():
         subs = [copy.deepcopy(found_subs[k]) for k in ("codex", "claude", "agy") if k in found_subs]
@@ -162,13 +243,13 @@ def limits(progress=None):
             pool.submit(codexbar, "antigravity"): ("agy", None, None),
             pool.submit(copilot_month): ("copilot", None, None),
         }
-        for future in as_completed(tasks):
+        for index, future in enumerate(as_completed(tasks), 1):
             key, name, label = tasks[future]
             result = future.result()
+            if isinstance(result, ClaudeReading):
+                pending = result
             updated = False
-            if key in ("codex", "claude"):
-                if not result:
-                    continue
+            if key in ("codex", "claude") and result:
                 usage = result["usage"]
                 sub = subscription(name, label, usage.get("secondary"), usage.get("primary"))
                 if sub:
@@ -181,9 +262,7 @@ def limits(progress=None):
                         "until": epoch(credit.get("nextExpiresAt")),
                     }
                     updated = True
-            elif key == "agy":
-                if not result:
-                    continue
+            elif key == "agy" and result:
                 extra = {
                     w.get("id", "").removeprefix("antigravity-quota-summary-"): w.get("window")
                     for w in result["usage"].get("extraRateWindows") or []
@@ -195,8 +274,16 @@ def limits(progress=None):
             elif key == "copilot" and result:
                 found_saved[key] = result
                 updated = True
-            if updated and progress is not None:
-                progress(*snapshot())
+            complete = index == len(tasks)
+            if progress is not None and (updated or (complete and (found_subs or found_saved))):
+                progress(*snapshot(), complete)
+    # Only previews may use an unconfirmed reading. Revert to the last good
+    # reading on failure before writing history, alerts or routing decisions.
+    if pending is not None and not pending.confirm():
+        found_subs.pop("claude", None)
+        found_saved.pop("claude", None)
+        if progress is not None:
+            progress(*snapshot(), True)
     return snapshot()
 
 
@@ -1011,8 +1098,9 @@ def main():
         old["news"] = list(cached_news(old))
         samples = history()
 
-        def progress(subs, accounts):
+        def progress(subs, accounts, complete):
             report = partial_report(old, subs, accounts, samples, time.time())
+            report["quotasReady"] = complete
             with contextlib.suppress(OSError):
                 write(preview, json.dumps(localization.snapshot(report), ensure_ascii=False))
 

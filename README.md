@@ -56,6 +56,8 @@ For example, to check quotas without the public news feeds or the extra GitHub c
 
 Providers and news feeds start in parallel. Each quota appears as soon as its provider responds, while slower providers keep their previous readings. The panel watches for changes and also checks periodically. Only completed polls update the history, notifications and local routing feed.
 
+For Claude, LimitPane tries OAuth first. To allow it, open **CodexBar → Settings → Providers → Claude → Allow reading Claude Code’s credentials** and refresh in CodexBar. This is optional. With the CLI fallback, the panel shows a complete quota response while CodexBar closes the terminal. If the command fails, the panel restores the previous confirmed reading. The refresh indicator stops when the quota requests finish, even if news feeds are still loading.
+
 Click the **clock** next to Refresh in the expanded panel to switch between two views. The choice persists across tabs and launches.
 
 - **Compare rates** (default) shows recent usage over several periods.

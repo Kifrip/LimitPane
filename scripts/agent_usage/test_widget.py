@@ -1,6 +1,9 @@
 import json
+import os
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -358,6 +361,115 @@ class Tibo(unittest.TestCase):
                 deliver.assert_called_once()
 
 
+class ClaudeCli(unittest.TestCase):
+    PAYLOAD = json.dumps(
+        [{"provider": "claude", "usage": {"secondary": {"usedPercent": 42, "resetsAt": "2027-01-16T00:00:00Z"}}}],
+        separators=(",", ":"),
+    )
+
+    def _run_gated(self, payload, exit_code, timeout=2):
+        code = (
+            "import signal, sys; "
+            "signal.alarm(5); "
+            "sys.stdout.write(sys.argv[1]); sys.stdout.flush(); "
+            "data = open(sys.argv[2], 'rb').read(1); "
+            "sys.exit(int(sys.argv[3]) if data else 2)"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = os.path.join(tmp, "gate")
+            os.mkfifo(gate)
+            fd = os.open(gate, os.O_RDWR | os.O_NONBLOCK)
+            try:
+                row = widget.claude_cli([sys.executable, "-c", code, payload, gate, str(exit_code)], timeout=timeout)
+                os.write(fd, b"1")
+                confirmed = row.confirm() if row is not None else False
+                return row, confirmed
+            finally:
+                os.close(fd)
+
+    def test_early_output_confirmed_after_late_zero_exit(self):
+        row, confirmed = self._run_gated(self.PAYLOAD, 0)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["provider"], "claude")
+        self.assertEqual(row["usage"]["secondary"]["usedPercent"], 42)
+        self.assertTrue(confirmed)
+
+    def test_late_nonzero_exit_is_not_confirmed(self):
+        row, confirmed = self._run_gated(self.PAYLOAD, 1)
+        self.assertIsNotNone(row)
+        self.assertFalse(confirmed)
+
+    def test_invalid_truncated_and_error_output_rejected(self):
+        cases = (
+            "",
+            "not json",
+            '[{"provider":"claude","usage":',
+            '{"error":"synthetic failure"}',
+            "[]",
+            '[{"provider":"claude","error":"failed","usage":{"secondary":{"usedPercent":42}}}]',
+            '[{"provider":"other","usage":{"secondary":{"usedPercent":42}}}]',
+        )
+        for bad in cases:
+            with self.subTest(payload=bad):
+                row = widget.claude_cli(
+                    [sys.executable, "-c", "import sys; sys.stdout.write(sys.argv[1]); sys.stdout.flush()", bad],
+                    timeout=2,
+                )
+                self.assertIsNone(row)
+
+    def test_timeout_is_bounded(self):
+        code = "import signal; signal.alarm(5); open(__import__('sys').argv[1], 'rb').read(1)"
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = os.path.join(tmp, "gate")
+            os.mkfifo(gate)
+            fd = os.open(gate, os.O_RDWR | os.O_NONBLOCK)
+            try:
+                started = time.monotonic()
+                row = widget.claude_cli([sys.executable, "-c", code, gate], timeout=0.3)
+                elapsed = time.monotonic() - started
+                os.write(fd, b"1")
+            finally:
+                os.close(fd)
+        self.assertIsNone(row)
+        self.assertLess(elapsed, 2.0)
+
+    def test_preview_precedes_exit_and_failed_exit_rolls_back(self):
+        for success in (True, False):
+            previews = []
+
+            def confirm():
+                self.assertEqual(previews, [(["Claude"], ["claude"])])
+                return success
+
+            def progress(subs, accounts, complete):
+                if complete:
+                    previews.append(([s["name"] for s in subs], list(accounts)))
+
+            def usage(provider, source=None):
+                if (provider, source) == ("claude", "cli"):
+                    row = json.loads(self.PAYLOAD)[0] | {"resetCredits": {"available": 2}}
+                    return widget.ClaudeReading(row, mock.Mock(result=confirm))
+
+            with self.subTest(success=success), mock.patch.object(widget, "codexbar", usage), \
+                    mock.patch.object(widget, "github_month", return_value=None):
+                subs, accounts = widget.limits(progress)
+                self.assertEqual([s["name"] for s in subs], ["Claude"] if success else [])
+                self.assertEqual(list(accounts), ["claude"] if success else [])
+                self.assertEqual(len(previews), 1 if success else 2)
+                if not success:
+                    self.assertEqual(previews[-1], ([], []))
+
+    def test_working_oauth_skips_terminal(self):
+        def usage(provider, source=None):
+            if provider == "claude":
+                self.assertEqual(source, "oauth")
+                return json.loads(self.PAYLOAD)[0]
+
+        with mock.patch.object(widget, "codexbar", usage), mock.patch.object(widget, "github_month", return_value=None):
+            subs, _ = widget.limits()
+        self.assertEqual([s["name"] for s in subs], ["Claude"])
+
+
 class Limits(unittest.TestCase):
     def test_reads_every_quota_and_saved_resets(self):
         def usage(provider, source=None):
@@ -488,9 +600,10 @@ class Limits(unittest.TestCase):
                 return {"usage": {"primary": window}}
             return {"usage": {"secondary": window}, "resetCredits": {"available": 2}}
 
-        def progress(subs, accounts):
+        def progress(subs, accounts, complete):
             self.assertEqual(threading.get_ident(), caller)
             results.append((subs, accounts))
+            self.assertEqual(complete, len(results) == 4)
             first.set()
 
         with mock.patch.dict(widget.os.environ, {"LIMITS_RESET_NEWS": "1"}), \
@@ -514,7 +627,7 @@ class Limits(unittest.TestCase):
                     widget, "codexbar", lambda provider, *args: credit if provider == "codex" else None):
             result = widget.collect_sources(progress)
         fetch.assert_not_called()
-        progress.assert_called_once_with([], {"codex": {"count": 2, "until": None}})
+        self.assertEqual(progress.call_args, mock.call([], {"codex": {"count": 2, "until": None}}, True))
         self.assertEqual(result[2:], ({}, None, {}))
 
 

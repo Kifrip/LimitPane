@@ -66,6 +66,7 @@ struct Report: Decodable {
     let updated: Double
     var uiLanguage: String?
     var previewAt: Double?
+    var quotasReady: Bool?
     let subs: [Sub], saved: [Saved], news: [News], cadence: [Cadence]
     let warning: String?
     var predictions: PredictionReport?
@@ -145,6 +146,13 @@ final class Model: PanelModel {
     private var completed: Data?
     private var completedAt: Double = 0
     private var lastPreview: Data?
+    private var refreshStarted: Double?
+
+    func beginRefresh(at time: Double) {
+        refreshStarted = time
+        refreshing = true
+    }
+
     func loadReports(in directory: URL) {
         let time = Date().timeIntervalSince1970
         if let data = try? Data(contentsOf: directory.appendingPathComponent("widget.json")), data != completed {
@@ -168,6 +176,14 @@ final class Model: PanelModel {
             if let completed { accept(completed) }
         }
         if preview == nil { lastPreview = nil }
+        // Quota requests can finish before the terminal closes and news feeds return.
+        if let started = refreshStarted {
+            let ready = report?.quotasReady == true && (report?.previewAt ?? 0) > started
+            if ready || completedAt > started || time - started > 200 {
+                refreshStarted = nil
+                refreshing = false
+            }
+        }
     }
 
     override func load() {
@@ -183,21 +199,17 @@ final class Model: PanelModel {
     // Starts the collector and waits for its next result. If it is already running, that run counts.
     override func refresh() {
         guard !refreshing else { return }
-        refreshing = true
+        let started = Date().timeIntervalSince1970
+        beginRefresh(at: started)
         projects.refresh()
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         task.arguments = ["kickstart", "gui/\(getuid())/local.agent-usage.widget"]
         try? task.run()
-        let started = Date().timeIntervalSince1970
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
-            guard let self else { return timer.invalidate() }
+            guard let self, self.refreshStarted == started else { return timer.invalidate() }
             self.loadReports(in: folder)
-            // Two attempts for Claude, 90 seconds each, is the longest possible run.
-            if self.completedAt > started || Date().timeIntervalSince1970 - started > 200 {
-                self.refreshing = false
-                timer.invalidate()
-            }
+            if self.refreshStarted != started { timer.invalidate() }
         }
     }
 

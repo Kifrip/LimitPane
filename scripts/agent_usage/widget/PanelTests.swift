@@ -400,10 +400,11 @@ private func testLiveReadings(in dir: URL, projects: Projects) throws {
     let final = location.appendingPathComponent("widget.json")
     let live = location.appendingPathComponent("widget-live.json")
     let now = Date().timeIntervalSince1970
-    func write(_ file: URL, at: Double, preview: Double? = nil, label: String) throws {
+    func write(_ file: URL, at: Double, preview: Double? = nil, ready: Bool? = nil, label: String) throws {
         var fields: [String: Any] = ["updated": at, "uiLanguage": "en", "subs": [], "saved": [],
                                      "news": [], "cadence": [], "warning": label]
         fields["previewAt"] = preview
+        fields["quotasReady"] = ready
         try JSONSerialization.data(withJSONObject: fields).write(to: file, options: .atomic)
     }
     let model = Model(projects: projects)
@@ -411,20 +412,30 @@ private func testLiveReadings(in dir: URL, projects: Projects) throws {
     try write(live, at: now - 300, preview: now - 250, label: "expired")
     model.loadReports(in: location)
     precondition(model.report?.warning == "saved")
+    model.beginRefresh(at: now - 5)
+    try write(live, at: now - 60, preview: now - 6, ready: true, label: "earlier")
+    model.loadReports(in: location)
+    precondition(model.refreshing)
+    try write(live, at: now - 60, preview: now - 3, ready: false, label: "partial")
+    model.loadReports(in: location)
+    precondition(model.refreshing && model.report?.warning == "partial")
     model.watchReports(in: location)
     let start = Date()
     let observation = model.$report.sink { value in
         if value?.warning == "live" { CFRunLoopStop(CFRunLoopGetMain()) }
     }
-    try write(live, at: now - 60, preview: now - 1, label: "live")
+    try write(live, at: now - 60, preview: now - 1, ready: true, label: "live")
     CFRunLoopRunInMode(.defaultMode, 2, false)
     observation.cancel()
     precondition(model.report?.warning == "live" && model.report?.updated == now - 60)
+    precondition(!model.refreshing)
     print("Atomic preview delivery in milliseconds", 1000 * Date().timeIntervalSince(start))
     model.languageChanged()
     precondition(model.report?.previewAt != nil)
+    model.beginRefresh(at: now - 0.5)
     try write(final, at: now, label: "final")
     model.loadReports(in: location)
+    precondition(!model.refreshing)
     precondition(model.report?.warning == "final" && model.report?.previewAt == nil)
     let reopened = Model(projects: projects)
     reopened.loadReports(in: location)
