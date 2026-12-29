@@ -1,5 +1,6 @@
 """Offline localization tests. No preferences or tracker requests."""
 
+import json
 import subprocess
 import unittest
 from datetime import datetime
@@ -14,6 +15,44 @@ class Localization(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(loc, "language", "en"))
         self.enterContext(patch.object(loc, "translations", {}))
+
+    def test_one_snapshot_keeps_readings_and_localizes_cached_messages(self):
+        quote = "100% %1$@"
+        news = widget.announced("Codex", {"data": {"scheduled_reset": {
+            "id": "1", "scheduled_for": "2026-01-03T10:00:00Z", "text": quote,
+        }}})
+        sub = {"name": "Codex", "label": "Codex", "week": {"used": 100, "reset": 1000}, "short": None}
+        data = widget.build({}, [sub], {}, {"Gemini": None}, None, {}, 123)
+        data["news"] = news
+        usage = widget.usage_file(data)
+        snap = json.loads(json.dumps(loc.snapshot(data)))
+        self.assertNotIn("messages", data["subs"][0]["forecast"])
+        self.assertEqual(widget.usage_file(snap), usage)
+        self.assertEqual(snap["paceHistory"], data["paceHistory"])
+        self.assertEqual(snap["subs"][0]["forecast"]["text"], "Quota exhausted")
+        loc.language = "xx"
+        loc.translations = {"collector_exhausted": "EMPTY", "collector_estimated": "[%1$@]",
+                            "collector_history": "HISTORY", "collector_tracker": "TRACKER"}
+        self.assertEqual(loc.restore(snap["subs"][0]["forecast"]["messages"]["text"]), "EMPTY")
+        self.assertEqual(loc.restore(snap["messages"]["warning"]), "Cannot reach reset feeds: Gemini, HISTORY")
+        cached, = widget.cached_news(snap)
+        self.assertEqual(cached["text"], "[" + quote + "]")
+        self.assertIn("TRACKER", cached["title"])
+        self.assertEqual(cached["scheduled"], news[0]["scheduled"])
+        self.assertEqual(cached["id"], news[0]["id"])
+        self.assertEqual(loc.snapshot({"news": [cached]})["news"][0]["messages"], snap["news"][0]["messages"])
+
+    def test_detailed_prediction_survives_language_change_after_reload(self):
+        reason = loc.joined([loc.tr("collector_watch"), loc.tr("collector_interval_reason", 7, 9)])
+        record = {"name": "Claude", "from": 1, "until": 20, "reason": reason, "reasonLanguage": "en",
+                  "reasonLookup": reason.lookup, "outcome": "pending", "evidence": ["watch/1", "interval/2"]}
+        state = json.loads(json.dumps({"since": 0, "observed": [], "forecasts": [record]}))
+        loc.language = "xx"
+        loc.translations = {"collector_interval_reason": "%2$@ total, %1$@ matches"}
+        result = reset_predictions.summary(state)
+        self.assertEqual(result["forecasts"][0]["reason"], "Tracker alert · 9 total, 7 matches")
+        self.assertEqual(state["forecasts"][0]["reason"], reason)
+        self.assertIn("reason", loc.snapshot({"predictions": result})["predictions"]["forecasts"][0]["messages"])
 
     def test_select_catalog_and_fallback_by_key(self):
         with patch.object(subprocess, "check_output", side_effect=[

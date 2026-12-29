@@ -136,7 +136,7 @@ def build_bundle(target, name, label, version, widget, sources):
 
 
 def build(target):
-    build_bundle(target, target.stem, PANEL, "1.18", HERE / "widget",
+    build_bundle(target, target.stem, PANEL, "1.19", HERE / "widget",
                  ("main.swift", "Localization.swift", "Disk.swift", "Predictions.swift",
                   "ProjectSource.swift", "Projects.swift"))
 

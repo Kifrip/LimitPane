@@ -105,10 +105,26 @@ final class Model: PanelModel {
         didSet { UserDefaults.standard.set(tab.rawValue, forKey: "tab") }
     }
 
+    // Keep the original reading even when the collector is offline or still polling
+    // in the previous language. Only a scheduled or manual refresh requests quotas.
+    private var snapshot: Data?
+    func accept(_ data: Data) {
+        let decoder = JSONDecoder()
+        guard let reading = try? decoder.decode(Report.self, from: data) else { return }
+        snapshot = data
+        let language = AppLanguage.shared
+        if reading.uiLanguage != language.resolved,
+           let translated = language.translatedReport(data),
+           let localized = try? decoder.decode(Report.self, from: translated) {
+            report = localized
+        } else {
+            report = reading
+        }
+    }
+
     override func languageChanged() {
-        report = nil
-        load()
-        refresh()
+        if let snapshot { accept(snapshot) }
+        else { objectWillChange.send() }
     }
 
     override func load() {
@@ -119,8 +135,7 @@ final class Model: PanelModel {
         if let data = try? Data(contentsOf: folder.appendingPathComponent("disk.json")),
            let fresh = try? JSONDecoder().decode(DiskReport.self, from: data) { disk = fresh }
         if let data = try? Data(contentsOf: folder.appendingPathComponent("widget.json")),
-           let fresh = try? JSONDecoder().decode(Report.self, from: data),
-           fresh.uiLanguage == AppLanguage.shared.resolved { report = fresh }
+           data != snapshot { accept(data) }
     }
 
     // Starts the collector and waits for its next result. If it is already running, that run counts.

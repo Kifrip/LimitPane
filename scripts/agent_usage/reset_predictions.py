@@ -5,7 +5,7 @@ import re
 from collections import Counter
 
 import localization
-from localization import tr
+from localization import joined, tr
 from panel_data import DATA, write
 
 DAY = 86400
@@ -141,9 +141,11 @@ def advance(state, data, history, live):
         evidence = {f"{kind}/{key}": reason for kind, key, reason in signals(dates, news, now)
                     if not repeated(kind, key, used)}
         if evidence:
+            reason = joined(evidence.values())
             forecasts.append({
                 "name": name, "from": now, "until": now + DAY, "version": 1,
-                "evidence": list(evidence), "reason": " · ".join(evidence.values()), "reasonLanguage": localization.language,
+                "evidence": list(evidence), "reason": reason, "reasonLanguage": localization.language,
+                "reasonLookup": reason.lookup,
                 "outcome": "pending", "last": now, "series": sample.get("series"),
                 "gap": sample["used"] < 10,
             })
@@ -169,10 +171,16 @@ def summary(state):
     forecasts = []
     for record in latest:
         row = {k: record[k] for k in ("name", "from", "until", "reason", "outcome")}
-        if record.get("reasonLanguage") != localization.language:
-            # Reuse evidence from older releases without rewriting historical predictions.
-            row["reason"] = " · ".join(tr(SIGNALS.get(key.partition("/")[0], "collector_past_signal"))
-                                        for key in record["evidence"])
+        if "reasonLookup" in record:
+            row["reason"] = localization.restore(record["reasonLookup"])
+        else:
+            # Keep original details when possible. Older logs only identify the signals.
+            summary_reason = joined(tr(SIGNALS.get(key.partition("/")[0], "collector_past_signal"))
+                                    for key in record["evidence"])
+            if record.get("reasonLanguage") == localization.language:
+                row["reason"] = localization.Message(record["reason"], summary_reason.lookup)
+            else:
+                row["reason"] = summary_reason
         forecasts.append(row)
     return {"since": state["since"], "stats": stats, "signals": by_signal, "forecasts": forecasts}
 
@@ -188,4 +196,4 @@ def update(data, history, live, path=DATA / "reset-predictions.json"):
         write(path, json.dumps(state, ensure_ascii=False))
         data["predictions"] = report
     except (OSError, ValueError, LookupError, TypeError, AttributeError):
-        data["warning"] = " · ".join(filter(None, [data.get("warning"), tr("collector_prediction_failed")]))
+        data["warning"] = joined([data.get("warning"), tr("collector_prediction_failed")])

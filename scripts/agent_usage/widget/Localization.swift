@@ -54,6 +54,38 @@ final class AppLanguage: ObservableObject {
         return bundles[resolved]?.localizedString(forKey: key, value: english, table: nil) ?? english
     }
 
+    // The collector keeps ordinary strings for notifications and older clients.
+    // A lookup is [catalog key, arguments...]. A string argument is always literal.
+    private func message(_ value: Any) -> String? {
+        if let literal = value as? String { return literal }
+        guard let lookup = value as? [Any], let key = lookup.first as? String else { return nil }
+        let args = lookup.dropFirst().compactMap(message)
+        guard args.count == lookup.count - 1 else { return nil }
+        if key == " · " || key == ", " { return args.joined(separator: key) }
+        guard key.hasPrefix("collector_") else { return nil }
+        let template = string(key)
+        return template == key ? nil : Self.render(template, args)
+    }
+
+    private func translated(_ value: Any) -> Any {
+        if let rows = value as? [Any] { return rows.map(translated) }
+        guard var row = value as? [String: Any] else { return value }
+        let messages = row.removeValue(forKey: "messages") as? [String: Any] ?? [:]
+        for (field, lookup) in messages where row[field] is String {
+            if let text = message(lookup) { row[field] = text }
+        }
+        return row.mapValues(translated)
+    }
+
+    func translatedReport(_ data: Data) -> Data? {
+        guard var fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        // Avoid traversing or re-encoding the collector's history and routing state.
+        let visible = ["updated", "subs", "saved", "news", "cadence", "warning", "predictions", "copilot", "messages"]
+        fields = fields.filter { visible.contains($0.key) }
+        fields["uiLanguage"] = resolved
+        return try? JSONSerialization.data(withJSONObject: translated(fields))
+    }
+
     // Only substitute numbered strings. Never interpret a translation or user text as a printf program.
     private static let token = try! NSRegularExpression(pattern: #"%([1-9][0-9]*)\$@|%%"#)
     static func render(_ format: String, _ values: [Any]) -> String {

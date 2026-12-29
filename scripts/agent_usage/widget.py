@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 import localization
 import recent_pace
 import reset_predictions
-from localization import tr
+from localization import joined, tr
 from panel_data import DATA, HOME, digest, write
 
 DAY = 86400
@@ -259,11 +259,10 @@ def forecast(samples, window, now, scheduled=None, *, session=False):
     level = max((x["level"] for x in estimates if x["hours"] in (1, 4)),
                 key=("ok", "warn", "bad").index)
     title = tr("collector_announced") if early else tr("collector_at_reset")
-    return {"level": level, "text": title + " · " + " · ".join(
-        (tr("collector_minutes", 10, x["text"]) if x["hours"] < 1
-         else tr("collector_hours", x["hours"], x["text"]))
-        for x in estimates), "target": target, "early": early,
-        "estimates": estimates}
+    periods = [tr("collector_minutes", 10, x["text"]) if x["hours"] < 1
+               else tr("collector_hours", x["hours"], x["text"]) for x in estimates]
+    return {"level": level, "text": joined([title, *periods]), "target": target,
+            "early": early, "estimates": estimates}
 
 
 def update_estimates(data, old, samples):
@@ -382,7 +381,7 @@ def announced(name, status):
                 "name": name,
                 "level": level,
                 "title": tr("collector_provider_title", name, title),
-                "text": clean(item.get("text")),
+                "text": tr("collector_local_notice") if item.get("localConfirmed") else clean(item.get("text")),
                 "url": link(url),
             }
         )
@@ -477,7 +476,7 @@ def add_profile(data, old, feed, name, history_rows=None, status=None):
     state = old.get(name.lower(), {})
     start = state.get("start", old.get("updated", now))
     if posts is None and now - (state.get("ok") or start) >= 1800:
-        data["warning"] = " · ".join(filter(None, [data["warning"], tr("collector_profile_down", name)]))
+        data["warning"] = joined([data["warning"], tr("collector_profile_down", name)])
     data[name.lower()] = {"start": start, "ok": now if posts is not None else state.get("ok")}
     # Keep a recent hint through a transient failure or a busy timeline. Once a
     # tracker has covered it, do not resurrect it after cancellation/rollover.
@@ -737,6 +736,18 @@ def pending_news(old, subs, statuses, now):
 def cached_news(old):
     """Keep prior event IDs and deadlines across upgrades, without reusing obsolete labels."""
     for row in old.get("news", []):
+        if row.get("messages"):
+            # Retain exact source attribution and quoted text through offline polls.
+            row = dict(row)
+            messages = row.pop("messages")
+            try:
+                rendered = {key: localization.restore(messages[key]) for key in ("title", "text")
+                            if key in messages}
+            except (TypeError, ValueError, KeyError):
+                pass  # Fall through to the legacy cached labels.
+            else:
+                yield row | rendered
+                continue
         if old.get("uiLanguage") == localization.language or not row.get("title"):
             yield row
             continue
@@ -793,7 +804,7 @@ def build(old, subs, accounts, statuses, catalog, samples, now):
         "copilot": (monthly | {"ts": now, "monitorOnly": "Copilot" not in statuses or "series" in monthly})
                    if monthly else (dict(old["copilot"]) if old.get("copilot") else None),
         "cadence": cadence(catalog, now) if catalog else old.get("cadence", []),
-        "warning": tr("collector_feeds_down", ", ".join(down)) if down else None,
+        "warning": tr("collector_feeds_down", joined(down, ", ")) if down else None,
     }
     update_estimates(data, old, samples)
     return data
@@ -932,8 +943,8 @@ def main():
         reset_predictions.update(data, {name: items for _, name, items in events(catalog)}, live)
         warning = zen_warning(now, HOME / ".t3-autopilot")
         if warning:
-            data["warning"] = " · ".join(filter(None, [warning, data["warning"]]))
-        write(OUT, json.dumps(data, ensure_ascii=False))
+            data["warning"] = joined([warning, data["warning"]])
+        write(OUT, json.dumps(localization.snapshot(data), ensure_ascii=False))
         write(USAGE, json.dumps(usage_file(data)))
         rows = [r for r in data["news"] if r.get("title")]
         rows += history_rows

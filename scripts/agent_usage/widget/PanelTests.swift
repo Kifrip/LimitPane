@@ -418,6 +418,33 @@ private func testLanguages(in dir: URL, model: Model) throws {
     languages.choose("", defaults: defaults)
     precondition(languages.resolved == "fr" && defaults.string(forKey: "resolvedLanguage") == "fr")
     precondition(AppLanguage(resources: root, selection: "unknown", preferred: ["ja"]).resolved == "en")
+
+    // A poll that started in a different language may finish after the menu switch.
+    // Catalog lookups may be nested. User-supplied quotes remain literal.
+    let reading = Data(#"""
+    {"uiLanguage":"xx","updated":123.25,"saved":[],"cadence":[],
+     "subs":[{"name":"Sample","ts":123.25,"week":{"used":43.5,"reset":900},
+              "forecast":{"level":"ok","text":"old","messages":{"text":["collector_remaining","42"]}}}],
+     "news":[{"level":"soon","title":"old","text":"old","scheduled":700,"messages":{
+        "title":["collector_provider_title","Sample",["collector_confirmed"]],
+        "text":["collector_estimated","Keep 100% %1$@"]}}],
+     "warning":"old","messages":{"warning":[" · ",["collector_feeds_down",[", ","A",["collector_history"]]],
+                                             ["collector_prediction_failed"]]}}
+    """#.utf8)
+    let cached = Model(projects: model.projects)
+    cached.accept(reading)
+    precondition(cached.report?.news.first?.title == "Sample: confirmed reset announcement")
+    precondition(cached.report?.news.first?.text == "Time estimated by tracker. Keep 100% %1$@")
+    precondition(cached.report?.warning == "Cannot reach reset feeds: A, reset history · Couldn’t update the prediction log")
+    cached.accept(Data("invalid".utf8))
+    cached.languageChanged()
+    precondition(!cached.refreshing && cached.report?.updated == 123.25)
+    precondition(cached.report?.subs.first?.week.used == 43.5 && cached.report?.subs.first?.week.reset == 900)
+    precondition(cached.report?.subs.first?.forecast.text == "≈42%" && cached.report?.news.first?.scheduled == 700)
+    // Old snapshots still provide usable readings while the normal timer catches up.
+    cached.accept(Data(#"{"updated":456,"subs":[],"saved":[],"news":[],"cadence":[],"warning":"Legacy"}"#.utf8))
+    cached.languageChanged()
+    precondition(!cached.refreshing && cached.report?.updated == 456 && cached.report?.warning == "Legacy")
 }
 
 private func captureRow<V: View>(_ view: V, to url: URL) throws {

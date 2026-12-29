@@ -67,7 +67,7 @@ Click the **clock** next to Refresh in the expanded panel to switch between two 
 
 We’d love to see LimitPane in your language. A pull request with just a few translated strings is welcome. Missing strings fall back to English.
 
-Right-click the panel and choose **Language**. **System Default** follows your macOS language preferences. Select **English** to override them. The panel and collector share the same catalog, so your translation also covers notifications. Project names, notes and quoted posts keep their original wording.
+Right-click the panel and choose **Language**. **System Default** follows your macOS language preferences. Select **English** to override them. Switching languages immediately reuses the latest readings. It keeps the original timestamps and leaves the regular collection schedule unchanged. Use **Refresh** to request new readings. The panel and collector share the same catalog, so your translation also covers notifications. Project names, notes and quoted posts keep their original wording.
 
 1. Copy [`en.lproj/Localizable.strings`](scripts/agent_usage/widget/Resources/en.lproj/Localizable.strings) to a sibling folder named for the language, such as `fr.lproj/Localizable.strings` or `pt-BR.lproj/Localizable.strings`.
 2. Set `language_name` to the language’s own name. Translate the values on the right and leave keys unchanged. For a partial translation, omit the lines you haven’t translated yet.
