@@ -246,7 +246,8 @@ func testPanel() throws {
         try captureRow(live, to: dir.appendingPathComponent("live.png"))
     }
     let scores = """
-    {"since":\(now-172800),"stats":[{"name":"Codex","hits":2,"misses":1,"unknown":0,"unpredicted":1},
+    {"since":\(now-172800),"stats":[{"name":"Codex","hits":2,"misses":1,"unknown":0,"unpredicted":1,
+    "observed":3,"announced":2,"timed":2,"leadSeconds":186000},
     {"name":"Gemini","hits":0,"misses":0,"unknown":1,"unpredicted":0}],
     "signals":[{"name":"Reset intervals","hits":1,"misses":1,"unknown":0}],
     "forecasts":[{"name":"Gemini","reason":"Two resets 23 hours apart","from":\(now-1800),
@@ -254,6 +255,8 @@ func testPanel() throws {
     "from":\(now-100000),"until":\(now-13600),"outcome":"hit"}]}
     """
     let predictions = try JSONDecoder().decode(PredictionReport.self, from: Data(scores.utf8))
+    precondition(predictions.stats[0].noticeTime == "25h 50m")
+    precondition(predictions.stats[1].noticeTime == "—")
     let forecasts = NSHostingView(rootView: PredictionDetails(report: predictions, now: now)
         .background(Color(nsColor: .windowBackgroundColor)))
     forecasts.setFrameSize(forecasts.fittingSize)

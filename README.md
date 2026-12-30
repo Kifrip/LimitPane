@@ -51,6 +51,8 @@ For Claude, LimitPane tries OAuth first. To allow it, open **CodexBar → Settin
 
 **All** shows both windows. The bar is the balance left now, with one forecast line underneath: either the expected balance at reset or the approximate time it will run out plus the remaining daily pace. Five-hour windows project the current five-hour pace after the first 30 minutes. Compact mode hides the forecast lines.
 
+**Observed resets** in the prediction details counts confirmed early account resets since tracking began. It shows how many matched an advance announcement for the same service and the average time from publication to the first low reading. The panel must have seen the schedule before that reading. It matches the closest unused schedule when a reset is up to 12 hours early or 6 hours late, allowing for estimated times and gradual rollouts. A notice without a publication time counts only toward the number announced. Older observations with no announcement history are marked separately. Hints and rollout reports do not count as advance announcements.
+
 **Announced** indicates an announced early reset. Its time may be a tracker estimate. Hover over the countdown to see the ordinary reset too. Hints and the blue **Reset predictions** section do not change the reset date. LimitPane never redeems a reset or sends an AI prompt.
 
 ## Contribute a translation

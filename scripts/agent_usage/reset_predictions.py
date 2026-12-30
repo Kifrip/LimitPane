@@ -105,10 +105,27 @@ def advance(state, data, history, live):
     samples = readings(data)
     seen = state["observed"]
     forecasts = state["forecasts"]
+    # A scheduled notice often disappears at rollout, before the second
+    # account reading. Retain only timing information, never the post text.
+    notices = state.setdefault("notices", {})
     drops = {name.split(" · ")[0]: d for name, d in data.get("usageDrops", {}).items()}
     for name in PROVIDERS:
         sample, drop = samples.get(name), drops.get(name)
         news = [n for n in data["news"] if AUTHORS.get(n["name"], n["name"]) == name]
+        pending = notices.setdefault(name, {})
+        for key, notice in list(pending.items()):
+            if now > notice["target"] + 8 * HOUR:  # six hours of drift plus two to confirm
+                del pending[key]
+        for n in news:
+            target = n.get("scheduled")
+            if not (n["id"].startswith("scheduled-") and target and now < target <= now + 7 * DAY):
+                continue
+            key = n["id"] if n["id"] != "scheduled-None" else str(target)
+            notice = pending.setdefault(key, {"first": now, "series": (sample or {}).get("series")})
+            notice["target"] = target
+            posted = n.get("announcedAt")
+            if posted and 0 < posted <= now and target - posted <= 7 * DAY:
+                notice.setdefault("posted", posted)
         issued = [r for r in forecasts if r["name"] == name]
         if issued and issued[-1]["outcome"] == "pending":
             record = issued[-1]
@@ -120,7 +137,23 @@ def advance(state, data, history, live):
                 record["checked"] = now
         if drop and drop["confirmed"] and state["since"] < drop["at"] <= now:
             if not any(e["name"] == name and e["at"] == drop["at"] for e in seen):
-                seen.append({"name": name, "at": drop["at"]})
+                at = drop["at"]
+                observation = {"name": name, "at": at, "announced": False}
+                # Only a notice seen before the first low reading can qualify.
+                # A later announcement can already be present during confirmation.
+                # Date-only announcements can be estimated at the end of the day.
+                # Allow up to half a day early, but only six hours of late rollout.
+                matches = [notice for notice in pending.values()
+                           if notice["first"] < at and -12 * HOUR <= at - notice["target"] <= 6 * HOUR
+                           and notice.get("series") == (sample or {}).get("series")
+                           and not notice.get("used")]
+                if matches:
+                    matched = min(matches, key=lambda n: abs(n["target"] - at))
+                    observation["announced"] = True
+                    if matched.get("posted", at) < at:
+                        observation["announcedAt"] = matched["posted"]
+                    matched["used"] = True
+                seen.append(observation)
         # News is stored separately from our predictions. A future notice, a
         # direct commitment or an in-progress reset must never earn us a prediction.
         blocked = state["blocked"]
@@ -163,8 +196,15 @@ def summary(state):
     for name in PROVIDERS:
         rows = [r for r in records if r["name"] == name]
         hits = {r["observed"] for r in rows if r["outcome"] == "hit"}
-        missed = sum(e["name"] == name and e["at"] not in hits for e in state["observed"])
-        stats.append(counts(name, rows) | {"unpredicted": missed})
+        observed = [e for e in state["observed"] if e["name"] == name]
+        announced = [e for e in observed if e.get("announced")]
+        leads = [e["at"] - e["announcedAt"] for e in announced if 0 < e.get("announcedAt", 0) < e["at"]]
+        stats.append(counts(name, rows) | {
+            "unpredicted": sum(e["at"] not in hits for e in observed),
+            "observed": len(observed), "announced": len(announced),
+            "untracked": sum("announced" not in e for e in observed),
+            "timed": len(leads), "leadSeconds": sum(leads),
+        })
     by_signal = [counts(tr(label), (r for r in records if any(k.startswith(key + "/") for k in r["evidence"])))
                  for key, label in SIGNALS.items()]
     latest = sorted(records, key=lambda r: (r["outcome"] == "pending", r["from"]), reverse=True)[:12]

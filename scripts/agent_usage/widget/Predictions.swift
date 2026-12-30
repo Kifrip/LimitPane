@@ -4,6 +4,17 @@ struct PredictionReport: Decodable {
     struct Stats: Decodable {
         let name: String
         let hits, misses, unknown, unpredicted: Int
+        let observed, announced, untracked, timed: Int?
+        let leadSeconds: Double?
+
+        var noticeTime: String {
+            guard let count = timed, count > 0, let lead = leadSeconds,
+                  lead > 0, lead <= Double(count) * 8 * 86400 else { return "—" }
+            let minutes = Int(lead / Double(count) / 60)
+            if minutes < 1 { return L("predictions_under_minute") }
+            if minutes < 60 { return L("time_minutes", minutes) }
+            return L("time_hours_minutes", minutes / 60, minutes % 60)
+        }
     }
 
     struct Signal: Decodable {
@@ -95,6 +106,10 @@ struct PredictionDetails: View {
                     prediction(forecast)
                 }
             }
+            if report.stats.contains(where: { $0.observed != nil }) {
+                Divider()
+                observations
+            }
             Divider()
             summary
             records
@@ -137,6 +152,55 @@ struct PredictionDetails: View {
         }
         .padding(9)
         .background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder private var observations: some View {
+        let rows = report.stats.filter { ($0.observed ?? 0) > 0 }
+        let unknown = rows.reduce(0) { $0 + ($1.untracked ?? 0) }
+        let total = rows.reduce(0) { $0 + ($1.observed ?? 0) }
+        let announced = rows.reduce(0) { $0 + ($1.announced ?? 0) }
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(L("predictions_observations")).fontWeight(.semibold)
+                Spacer()
+                Text(L("predictions_since", PanelTime.moment(report.since))).foregroundStyle(.secondary)
+            }
+            if rows.isEmpty {
+                Text(L("predictions_no_resets")).foregroundStyle(.secondary)
+            } else {
+                Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 5) {
+                    GridRow {
+                        Text(L("predictions_providers")).frame(maxWidth: .infinity, alignment: .leading)
+                            .gridColumnAlignment(.leading)
+                        Text(L("predictions_resets"))
+                        Text(L("predictions_announced"))
+                        Text(L("predictions_lead"))
+                    }.foregroundStyle(.secondary)
+                    ForEach(rows.indices, id: \.self) { index in
+                        let row = rows[index]
+                        GridRow {
+                            Text(row.name)
+                            Text("\(row.observed ?? 0)")
+                            Text((row.untracked ?? 0) == row.observed ? "—" : "\(row.announced ?? 0)")
+                            Text(row.noticeTime)
+                        }
+                    }
+                    if rows.count > 1 {
+                        GridRow {
+                            Text(L("predictions_total"))
+                            Text("\(total)")
+                            Text(unknown == total ? "—" : "\(announced)")
+                            Color.clear.frame(width: 0, height: 0)
+                        }.fontWeight(.semibold)
+                    }
+                }
+                .font(.system(size: 11))
+                .help(L("predictions_lead_help"))
+                if unknown > 0 {
+                    Text(L("predictions_untracked", unknown)).foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 
     private var summary: some View {

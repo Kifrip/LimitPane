@@ -62,6 +62,110 @@ class Predictions(unittest.TestCase):
             self.assertEqual(result["stats"][0]["unpredicted"], 1)
             self.assertFalse(result["forecasts"])
 
+    def test_scheduled_news_counts_once_with_lead_to_first_confirmed_low(self):
+        scheduled = {
+            "name": "Codex",
+            "id": "scheduled-1",
+            "announcedAt": NOW-3600,
+            "scheduled": NOW+3600,
+        }
+        self.step(0, [scheduled])
+
+        drop = {"at": NOW+3300, "confirmed": True}
+        self.step(3300, drop=drop | {"confirmed": False})
+        report = self.step(3450, drop=drop)
+        stats = report["stats"][0]
+        self.assertEqual(stats["observed"], 1)
+        self.assertEqual(stats["announced"], 1)
+        self.assertEqual(stats["leadSeconds"], 6900)
+
+        for elapsed in (3600, 3900):
+            repeated = self.step(elapsed, drop=drop)
+            stats = repeated["stats"][0]
+            self.assertEqual(stats["observed"], 1)
+            self.assertEqual(stats["announced"], 1)
+            self.assertEqual(stats["leadSeconds"], 6900)
+
+    def test_watch_hint_alone_do_not_add_lead(self):
+        hint = {
+            "name": "Tibo",
+            "id": "tibo-hint",
+            "posted": NOW,
+            "text": "thinking about resetting",
+        }
+        for news in ([watch()], [hint]):
+            report = self.step(0, news)
+            stats = report["stats"][0]
+            self.assertEqual(stats["observed"], 0)
+            self.assertEqual(stats["announced"], 0)
+            self.assertEqual(stats["leadSeconds"], 0)
+
+    def test_expired_unrelated_announcement_does_not_add_lead(self):
+        expired = {
+            "name": "Codex",
+            "id": "scheduled-expired",
+            "announcedAt": NOW-3600,
+            "scheduled": NOW+3600,
+        }
+        self.step(0, [expired])
+        report = self.step(25201, drop={"at": NOW+25201, "confirmed": True})
+        stats = report["stats"][0]
+        self.assertEqual(stats["observed"], 1)
+        self.assertEqual(stats["announced"], 0)
+        self.assertEqual(stats["leadSeconds"], 0)
+
+    def test_unconfirmed_dip_does_not_add_lead(self):
+        scheduled = {
+            "name": "Codex",
+            "id": "scheduled-unconfirmed",
+            "announcedAt": NOW-3600,
+            "scheduled": NOW+3600,
+        }
+        report = self.step(3300, [scheduled], drop={"at": NOW+3300, "confirmed": False})
+        stats = report["stats"][0]
+        self.assertEqual(stats["observed"], 0)
+        self.assertEqual(stats["announced"], 0)
+        self.assertEqual(stats["leadSeconds"], 0)
+
+    def test_legacy_observations_and_missing_dates_do_not_dilute_lead(self):
+        state = {"observed": [{"name": "Codex", "at": NOW}], "forecasts": [], "since": NOW-1}
+        stats = predict.summary(state)["stats"][0]
+        self.assertEqual((stats["observed"], stats["untracked"]), (1, 1))
+        self.step(0, [{"name":"Codex", "id":"scheduled-10", "scheduled":NOW+600}])
+        first = self.step(810, drop={"at": NOW+630, "confirmed":True})["stats"][0]
+        self.assertEqual((first["announced"], first["timed"]), (1, 0))
+        self.step(900, [{"name":"Codex", "id":"scheduled-11", "scheduled":NOW+DAY, "announcedAt":NOW+800}])
+        second = self.step(DAY+60, drop={"at":NOW+DAY, "confirmed":True})["stats"][0]
+        self.assertEqual((second["observed"], second["announced"], second["timed"]), (2, 2, 1))
+        self.assertEqual(second["leadSeconds"], DAY - 800)
+
+    def test_late_notice_and_other_service_do_not_match_prior_drop(self):
+        row = {"name":"Codex", "id":"scheduled-12", "scheduled":NOW+1200, "announcedAt":NOW-60}
+        self.step(0, [row | {"name": "Gemini"}])
+        self.step(180, [row], drop={"at":NOW+180, "confirmed":False})
+        report = self.step(360, drop={"at":NOW+180,"confirmed":True})
+        self.assertEqual(report["stats"][0]["announced"], 0)
+        self.assertEqual(report["stats"][2]["observed"], 0)
+
+    def test_estimated_deadline_can_be_later_than_rollout(self):
+        self.step(0, [{"name":"Codex", "id":"scheduled-early", "scheduled":NOW+8*HOUR,
+                       "announcedAt":NOW-DAY}])
+        row = self.step(HOUR+120, drop={"at":NOW+HOUR, "confirmed":True})["stats"][0]
+        self.assertEqual((row["announced"], row["leadSeconds"]), (1, DAY+HOUR))
+        self.step(2*HOUR, [{"name":"Codex", "id":"scheduled-next", "scheduled":NOW+2*DAY}])
+        row = self.step(DAY, drop={"at":NOW+DAY-60, "confirmed":True})["stats"][0]
+        self.assertEqual((row["observed"], row["announced"]), (2, 1))
+
+    def test_overlapping_windows_match_nearest_notice_only_once(self):
+        earlier = {"name":"Codex", "id":"scheduled-1", "scheduled":NOW+HOUR, "announcedAt":NOW-60}
+        later = earlier | {"id":"scheduled-2", "scheduled":NOW+5*HOUR, "announcedAt":NOW}
+        self.step(0, [earlier])
+        self.step(60, [later])
+        self.step(HOUR+60, drop={"at":NOW+HOUR, "confirmed":True})
+        self.step(5*HOUR+60, drop={"at":NOW+5*HOUR, "confirmed":True})
+        third = self.step(8*HOUR, drop={"at":NOW+8*HOUR-60, "confirmed":True})["stats"][0]
+        self.assertEqual((third["observed"], third["announced"], third["leadSeconds"]), (3, 2, 6*HOUR+60))
+
     def test_announcement_blocks_prediction_but_is_never_an_outcome(self):
         scheduled = {"name":"Codex", "id":"scheduled-123", "scheduled": NOW+7200}
         self.assertFalse(self.step(0, [scheduled, watch()])["forecasts"])

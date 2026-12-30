@@ -136,6 +136,15 @@
 "predictions_starts" = "Starts %1$@";
 "predictions_minute" = "Less than a minute left";
 "predictions_remaining" = "%1$@ left";
+"predictions_observations" = "Observed resets";
+"predictions_no_resets" = "No early resets observed yet.";
+"predictions_resets" = "Resets";
+"predictions_announced" = "Announced";
+"predictions_lead" = "Avg. notice";
+"predictions_under_minute" = "<1m";
+"predictions_lead_help" = "From publication to the first low reading. Only dated announcements count toward the average.";
+"predictions_untracked" = "Resets before notice tracking · %1$@";
+"predictions_total" = "Total";
 "predictions_accuracy" = "Accuracy";
 "predictions_since" = "since %1$@";
 "predictions_correct" = "%1$@ of %2$@ correct";
