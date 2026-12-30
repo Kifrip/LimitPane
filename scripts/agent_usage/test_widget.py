@@ -218,7 +218,30 @@ class Forecast(unittest.TestCase):
         self.assertEqual(widget.daily_rate(rows, w, NOW), 4)
 
     def test_new_window_without_history(self):
-        self.assertNotIn("estimates", widget.forecast([], week(9, 6.9), NOW))
+        got = widget.forecast([], week(9, 6.9), NOW)
+        self.assertNotIn("estimates", got)
+        self.assertTrue(got["text"].startswith("Not enough data, "))
+
+    def test_concise_single_line_forecast_texts(self):
+        ok = widget.forecast([], week(30, 4), NOW)
+        self.assertEqual(ok["level"], "ok")
+        self.assertIn("~30% left by ", ok["text"])
+        bad = widget.forecast([], week(80, 5), NOW)
+        self.assertEqual(bad["level"], "bad")
+        self.assertIn("0% at reset · lasts until ~", bad["text"])
+        self.assertIn("4%/day pace", bad["text"])
+        early = widget.forecast([], week(60, 5), NOW, NOW + 12 * 3600)
+        self.assertEqual(early["level"], "warn")
+        self.assertIn("~25% left by ", early["text"])
+        short_ok = widget.forecast([], {"used": 20, "reset": NOW + 3 * 3600}, NOW, session=True)
+        self.assertEqual(short_ok["level"], "ok")
+        self.assertIn("~50% left by ", short_ok["text"])
+        short_warn = widget.forecast([], {"used": 60, "reset": NOW + 3 * 3600}, NOW, session=True)
+        self.assertEqual(short_warn["level"], "warn")
+        self.assertIn("0% at reset · lasts until ~", short_warn["text"])
+        monthly = widget.forecast([], week(34, 2), NOW, monthly=True)
+        self.assertEqual(monthly["level"], "ok")
+        self.assertIn("~64% left by ", monthly["text"])
 
 
 def catalog(**event):
@@ -660,7 +683,7 @@ class Build(unittest.TestCase):
         rows = [(NOW - 1800, 59.375, NOW + DAY * 5)]
         history = {"Codex": rows, "Claude Pro": rows}
         got = widget.build({}, subs, {}, feeds, None, history, NOW)
-        self.assertIn("≈25%", got["subs"][0]["forecast"]["text"])
+        self.assertIn("~25% left by ", got["subs"][0]["forecast"]["text"])
         self.assertEqual(got["subs"][1]["forecast"]["level"], "bad")
         usage = widget.usage_file(got)["providers"][0]["windows"][0]
         self.assertEqual(widget.epoch(usage["resetsAt"]), NOW + 5 * DAY)

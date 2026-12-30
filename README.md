@@ -6,18 +6,9 @@
 
 ## Why use both?
 
-CodexBar handles provider sign-ins and quota collection. It already shows balances, [pace and estimated run-out times](https://github.com/steipete/CodexBar/blob/main/docs/ui.md#pace-tracking). LimitPane reads the CLI's JSON output and keeps recent observations so you can compare different workloads in one window.
+CodexBar handles provider sign-ins and quota collection. It already shows balances, [pace and estimated run-out times](https://github.com/steipete/CodexBar/blob/main/docs/ui.md#pace-tracking). LimitPane reads the CLI's JSON output and shows one concise forecast line under each active bar in a compact floating window.
 
-Suppose you started several agents ten minutes ago. The same remaining quota can tell three stories.
-
-| Recent usage | Example forecast | What it tells you |
-| --- | --- | --- |
-| 10 minutes | **0% ≈14:30** | If this burst continues, you could run out this afternoon. |
-| 1 hour | **≈8%** | At the last hour's average, you could just make it to reset. |
-| 24 hours | **≈41%** | Your longer-term pace leaves room for more work. |
-
-These numbers are illustrative. Estimates use the current quota cycle and change with your activity.
-
+- **See at a glance whether a quota will last.** Each active bar shows either the expected balance left by the reset (`~38% left by Jan 3, 14:00`) or when it is expected to run out alongside the remaining daily pace (`0% at reset · lasts until ~Dec 31, 12:00 · 18%/day pace`).
 - **See an early reset before the weekly timer reaches zero.** A scheduled announcement can move the countdown and forecast together. Hover to compare the regular deadline. Unconfirmed hints stay separate.
 - **See whether predictions held up.** Check local hypotheses against observed quota drops. The panel counts hits, misses and cases with insufficient data.
 - **Find what changed during a busy session.** Compare free space, swap and selected cache sizes over an hour or a day. LimitPane does not delete files.
@@ -58,12 +49,7 @@ Providers and news feeds start in parallel. Each quota appears as soon as its pr
 
 For Claude, LimitPane tries OAuth first. To allow it, open **CodexBar → Settings → Providers → Claude → Allow reading Claude Code’s credentials** and refresh in CodexBar. This is optional. With the CLI fallback, the panel shows a complete quota response while CodexBar closes the terminal. If the command fails, the panel restores the previous confirmed reading. The refresh indicator stops when the quota requests finish, even if news feeds are still loading.
 
-Click the **clock** next to Refresh in the expanded panel to switch between two views. The choice persists across tabs and launches.
-
-- **Compare rates** (default) shows recent usage over several periods.
-- **Single forecast** shows when you could run out or how much should remain at the next reset. It uses the longest displayed period with enough data, up to 24 hours for weekly and monthly quotas or one hour for a five-hour window. The ten-minute estimate can appear first while history builds.
-
-**All** shows both windows. The bar is the balance left now. For example, **1h 0% ≈14:30** means that at the last hour's pace, the quota could run out around 14:30. **≈42%** means the estimated balance at reset. An asterisk marks partial history. Superscript **⁺¹** means the next calendar day. Hover for details. Estimates appear as measurements accumulate. The short estimate needs ten minutes of recent samples and longer estimates need at least thirty minutes.
+**All** shows both windows. The bar is the balance left now, with one forecast line underneath: either the expected balance at reset or the approximate time it will run out plus the remaining daily pace. Five-hour windows project the current five-hour pace after the first 30 minutes. Compact mode hides the forecast lines.
 
 **Announced** indicates an announced early reset. Its time may be a tracker estimate. Hover over the countdown to see the ordinary reset too. Hints and the blue **Reset predictions** section do not change the reset date. LimitPane never redeems a reset or sends an AI prompt.
 

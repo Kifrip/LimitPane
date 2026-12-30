@@ -317,7 +317,7 @@ def daily_rate(samples, week, now):
     """Take the faster of the last day and the longer average, so warnings come early."""
     if not week["reset"]:
         return None
-    samples = [s for s in samples if s[0] <= now]
+    samples = [tuple(s) for s in samples if s[0] <= now and s[2] is not None]
     samples.append((now, week["used"], week["reset"]))
     start = min(s[0] for s in samples)
     rates = []
@@ -332,8 +332,8 @@ def daily_rate(samples, week, now):
     return max(rates, default=None)
 
 
-def forecast(samples, window, now, scheduled=None, *, session=False, jitter=0):
-    """Project recent rates to the same (possibly conditional) deadline."""
+def forecast(samples, window, now, scheduled=None, *, session=False, jitter=0, monthly=False):
+    """Build a single concise forecast line while keeping recent pace estimates internally."""
     used, reset = window["used"], window["reset"]
     if used >= 100:
         return {"level": "bad", "text": tr("collector_exhausted")}
@@ -358,16 +358,50 @@ def forecast(samples, window, now, scheduled=None, *, session=False, jitter=0):
         else:
             amount = tr("collector_under_one") if 0 < spare < 1 else tr("collector_remaining", f"{spare:.0f}")
             item.update(text=amount, level="warn" if spare < 20 else "ok")
-    if all(item["perHour"] is None for item in estimates):
-        return {"level": "ok", "text": tr("collector_collecting")}
-    # Keep the existing recommendation and bar colour independent of short spikes.
-    level = max((x["level"] for x in estimates if x["hours"] in (1, 4)),
-                key=("ok", "warn", "bad").index)
-    title = tr("collector_announced") if early else tr("collector_at_reset")
-    periods = [tr("collector_minutes", 10, x["text"]) if x["hours"] < 1
-               else tr("collector_hours", x["hours"], x["text"]) for x in estimates]
-    return {"level": level, "text": joined([title, *periods]), "target": target,
-            "early": early, "estimates": estimates}
+    extra = (
+        {"target": target, "early": early, "estimates": estimates}
+        if any(item["perHour"] is not None for item in estimates)
+        else {}
+    )
+    if session:
+        elapsed = SESSION - (reset - now)
+        if not 0 <= elapsed < SESSION or elapsed < 1800 or not used:
+            return {"level": "ok", "text": tr("collector_after_half_hour"), **extra}
+        spare = 100 - used * SESSION / elapsed
+        if spare < 0:
+            empty = now + (100 - used) * elapsed / used
+            return {"level": "warn", "text": tr("collector_short_runs_out", day(empty)), **extra}
+        amount = (tr("collector_under_one") if 0 < spare < 1
+                  else (tr("collector_approx", round(spare)) if round(spare) > 0 else tr("collector_zero")))
+        return {"level": "ok", "text": tr("collector_left_by", day(reset), amount), **extra}
+    left = (reset - now) / DAY
+    pace_text = tr("collector_pace", f"{(100 - used) / max(left, 1):.0f}")
+    if monthly:
+        day_rate = next((x["perHour"] for x in estimates if x["hours"] == 24 and x["perHour"] is not None), None)
+        elapsed_month = (now - (reset - 30 * DAY)) / DAY
+        rate = day_rate * 24 if day_rate is not None else (used / elapsed_month if elapsed_month >= 1 else None)
+    else:
+        rate = daily_rate(samples, window, now)
+    if rate is None:
+        return {"level": "ok", "text": tr("collector_few_data", pace_text), **extra}
+    spare = 100 - used - rate * left
+    if early:
+        spare_early = 100 - used - rate * (target - now) / DAY
+        if spare_early <= 0:
+            return {"level": "bad", "text": tr("collector_left_by", day(target), tr("collector_zero")), **extra}
+        amount = tr("collector_under_one") if 0 < spare_early < 1 else tr("collector_approx", round(spare_early))
+        return {"level": "warn" if spare < 0 else "ok",
+                "text": tr("collector_left_by", day(target), amount), **extra}
+    if spare >= 0:
+        amount = (tr("collector_under_one") if 0 < spare < 1
+                  else (tr("collector_approx", round(spare)) if round(spare) > 0 else tr("collector_zero")))
+        return {"level": "ok", "text": tr("collector_left_by", day(reset), amount), **extra}
+    empty = now + (100 - used) / rate * DAY
+    return {
+        "level": "bad" if empty < reset - DAY else "warn",
+        "text": tr("collector_runs_out", day(empty), pace_text),
+        **extra,
+    }
 
 
 def update_estimates(data, old, samples):
@@ -392,7 +426,8 @@ def update_estimates(data, old, samples):
         # Antigravity can revise Gemini usage slightly in either direction.
         # Keep the actual readings for routing and reset detection.
         jitter = 2 if key in ("Gemini · AG", "Gemini · AG/5h") else 0
-        return forecast(series[key], window, ts, scheduled, session=period == SESSION, jitter=jitter)
+        return forecast(series[key], window, ts, scheduled, session=period == SESSION,
+                        jitter=jitter, monthly=period is None)
 
     for sub in data["subs"]:
         name, ts = sub["name"], sub["ts"]

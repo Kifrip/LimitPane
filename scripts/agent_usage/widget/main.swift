@@ -4,50 +4,10 @@ import SwiftUI
 
 struct Report: Decodable {
     struct Window: Decodable { let used: Double; let reset: Double? }
-    struct Estimate: Decodable {
-        let hours: Double, span: Double, perHour: Double?
-        let level: String, text: String
-        var emptyAt: Double?
-        var period: String { hours < 1 ? L("period_ten_minutes") : L("period_hours", Int(hours)) }
-        var abbreviation: String { hours < 1 ? L("period_ten_short") : L("time_hours", Int(hours)) }
-
-        // If full dates would crowd the row, keep the time and the local day offset.
-        func brief(at now: Double) -> String {
-            guard let emptyAt else { return text }
-            let calendar = Calendar.current
-            let from = calendar.startOfDay(for: Date(timeIntervalSince1970: now))
-            let to = calendar.startOfDay(for: Date(timeIntervalSince1970: emptyAt))
-            let days = calendar.dateComponents([.day], from: from, to: to).day ?? 0
-            let value = L("collector_empty_at", PanelTime.time(emptyAt))
-            guard days > 0 else { return String(value) }
-            let digits = Array("⁰¹²³⁴⁵⁶⁷⁸⁹")
-            let offset = String(days).compactMap { $0.wholeNumberValue.map { digits[$0] } }
-            return value + "⁺" + String(offset)
-        }
-
-        var partial: Bool { perHour != nil && span < hours * 3600 }
-
-        func summary(target: Double) -> String {
-            if let emptyAt, emptyAt < target {
-                return L("forecast_empty", PanelTime.moment(emptyAt))
-            }
-            return L("forecast_remaining", text, PanelTime.moment(target))
-        }
-    }
     struct Forecast: Decodable {
         let level: String, text: String
         var target: Double?
         var early: Bool?
-        var estimates: [Estimate]?
-
-        // The collector still uses four hours to limit parallel work.
-        var visibleEstimates: [Estimate] {
-            (estimates ?? []).filter { $0.hours != 4 && $0.perHour != nil }
-        }
-
-        // Prefer the daily trend for long quotas, the hourly one for 5h windows,
-        // and the ten-minute reading while the longer estimates warm up.
-        var summaryEstimate: Estimate? { visibleEstimates.max { $0.hours < $1.hours } }
     }
     struct Monthly: Decodable {
         let used: Double, reset: Double?, ts: Double
@@ -114,9 +74,6 @@ final class Model: PanelModel {
     @Published var showPredictions = false
     override var hasPopover: Bool { showDisk || showPredictions }
     @Published var now = Date().timeIntervalSince1970
-    @Published var showDeadline = UserDefaults.standard.bool(forKey: "showDeadline") {
-        didSet { UserDefaults.standard.set(showDeadline, forKey: "showDeadline") }
-    }
     @Published var tab = Tab(rawValue: UserDefaults.standard.string(forKey: "tab") ?? "") ?? .all {
         didSet { UserDefaults.standard.set(tab.rawValue, forKey: "tab") }
     }
@@ -240,72 +197,9 @@ struct Panel: View {
 
     func color(_ level: String) -> Color { level == "bad" ? .red : level == "warn" ? .orange : .green }
 
-    @ViewBuilder func estimate(_ forecast: Report.Forecast) -> some View {
-        if forecast.estimates != nil, let target = forecast.target {
-            let ready = forecast.visibleEstimates
-            if target > model.now && !ready.isEmpty {
-                let early = forecast.early == true
-                if model.showDeadline, let item = forecast.summaryEstimate {
-                    let hint = paceHint(item, target: target, early: early)
-                    HStack(spacing: 6) {
-                        Text(item.summary(target: target))
-                            .foregroundStyle(item.level == "ok" ? Color.primary : color(item.level))
-                        Text("· \(item.abbreviation)" + (item.partial ? "*" : ""))
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.system(size: 11)).monospacedDigit().lineLimit(1)
-                    .help(hint)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(hint)
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        forecastLine(ready, target: target, early: early)
-                        forecastLine(ready, target: target, early: early, shortDates: true)
-                        forecastLine(ready, target: target, early: early, shortDates: true, tight: true)
-                    }
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        } else {
-            Text(forecast.text).font(.system(size: 10))
-                .foregroundStyle(forecast.level == "ok" ? .secondary : color(forecast.level))
-        }
-    }
-
-    func forecastLine(_ items: [Report.Estimate], target: Double, early: Bool,
-                      shortDates: Bool = false, tight: Bool = false) -> some View {
-        HStack(spacing: tight ? 4 : 9) {
-            if items.count < 3 {
-                Text(early ? L("announced") : L("at_reset")).foregroundStyle(.secondary)
-            }
-            ForEach(items, id: \.hours) { item in
-                let hint = paceHint(item, target: target, early: early)
-                HStack(spacing: tight ? 1 : 3) {
-                    let period = items.count < 3 ? item.period : item.abbreviation
-                    Text(period + (item.partial ? "*" : "")).foregroundStyle(.secondary)
-                    Text(shortDates ? item.brief(at: model.now) : item.text)
-                        .fontWeight(.medium).monospacedDigit()
-                        .foregroundStyle(item.level == "ok" ? Color.primary : color(item.level))
-                }
-                .fixedSize()
-                .help(hint)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(hint)
-            }
-        }.font(.system(size: 11))
-    }
-
-    func paceHint(_ item: Report.Estimate, target: Double, early: Bool) -> String {
-        guard let rate = item.perHour else {
-            return item.hours < 1 ? L("forecast_needs_dense") : L("forecast_needs_history")
-        }
-        let source = early ? L("announced") : L("reset")
-        let period = item.partial ? L("forecast_partial", PanelTime.span(item.span)) : L("forecast_over", item.period)
-        let speed = String(format: "%.2f", locale: AppLanguage.shared.locale, rate)
-        let result = item.emptyAt.map { L("forecast_depletion", PanelTime.moment($0)) }
-            ?? L("forecast_spare", item.text)
-        return L("forecast_hint", period, speed, source, PanelTime.moment(target)) + result
+    func estimate(_ forecast: Report.Forecast) -> some View {
+        Text(forecast.text).font(.system(size: 10))
+            .foregroundStyle(forecast.level == "ok" ? .secondary : color(forecast.level))
     }
 
     func monthlyRow(_ month: Report.Monthly) -> some View {
@@ -568,14 +462,6 @@ struct Panel: View {
             HStack(spacing: model.compact ? 0 : 2) {
                 ForEach(Tab.allCases, id: \.self) { button($0) }
                 Spacer(minLength: 0)
-                if !model.compact {
-                    PanelControlButton(icon: model.showDeadline ? "clock.fill" : "clock",
-                                       title: model.showDeadline ? L("forecast_compare")
-                                           : L("forecast_deadline")) {
-                        model.showDeadline.toggle()
-                    }
-                    .background(.primary.opacity(model.showDeadline ? 0.14 : 0), in: Circle())
-                }
                 PanelControls(model: model, updated: model.report?.updated, hide: hide, quit: quit)
             }.font(.system(size: model.compact ? 10 : 11))
             if model.showsTransparency {

@@ -49,23 +49,9 @@
 "disk_t3_count" = "T3 tasks · %1$@";
 
 /* main */
-"period_ten_minutes" = "10 min";
-"period_hours" = "%1$@ h";
-"period_ten_short" = "10m";
 "time_hours" = "%1$@h";
-"forecast_empty" = "Runs out around %1$@";
-"forecast_remaining" = "%1$@ left at %2$@";
 "updated_ago" = "Updated %1$@ ago";
-"announced" = "Announced";
-"at_reset" = "At reset";
-"forecast_needs_dense" = "Needs frequent readings over the last 10 minutes";
-"forecast_needs_history" = "Needs at least 30 minutes of readings";
 "reset" = "Reset";
-"forecast_partial" = "* Readings cover %1$@";
-"forecast_over" = "Pace over %1$@";
-"forecast_depletion" = "Runs out around %1$@. Expect 0%% left at reset.";
-"forecast_spare" = "At this pace, expect %1$@ left at reset.";
-"forecast_hint" = "%1$@ · %2$@ percentage points per hour. %3$@ %4$@.\n";
 "monthly_copilot_chat" = "Copilot Chat · monthly";
 "monthly_copilot" = "Copilot · monthly";
 "resets_in" = "resets in %1$@";
@@ -87,8 +73,6 @@
 "banked_none" = "No saved resets";
 "cadence_title" = "Last provider-wide reset or bonus";
 "cadence_value" = "%1$@d ago · typically every %2$@d";
-"forecast_compare" = "Compare usage rates";
-"forecast_deadline" = "Show how long the quota will last";
 "recommend_first" = "Use first · ";
 "recommend_risk" = "May run out · ";
 "last_updated_ago" = "Last updated %1$@ ago";
@@ -221,11 +205,14 @@
 "collector_empty_at" = "0%% ≈%1$@";
 "collector_under_one" = "<1%%";
 "collector_remaining" = "≈%1$@%%";
-"collector_collecting" = "Collecting readings for a forecast…";
-"collector_announced" = "Announced";
-"collector_at_reset" = "At reset";
-"collector_minutes" = "%1$@ min %2$@";
-"collector_hours" = "%1$@ h %2$@";
+"collector_approx" = "~%1$@%%";
+"collector_zero" = "0%%";
+"collector_pace" = "%1$@%%/day pace";
+"collector_few_data" = "Not enough data, %1$@";
+"collector_after_half_hour" = "Forecast after the first 30 min";
+"collector_left_by" = "%2$@ left by %1$@";
+"collector_runs_out" = "0%% at reset · lasts until ~%1$@ · %2$@";
+"collector_short_runs_out" = "0%% at reset · lasts until ~%1$@";
 "collector_provider_title" = "%1$@: %2$@";
 "collector_author" = "reset announced by @%1$@";
 "collector_confirmed" = "confirmed reset announcement";

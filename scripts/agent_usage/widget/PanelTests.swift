@@ -74,17 +74,9 @@ func testPanel() throws {
     precondition(sample("x", "completed", children: 1).phase == .running)
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
-    let savedDeadline = UserDefaults.standard.object(forKey: "showDeadline")
-    defer { UserDefaults.standard.set(savedDeadline, forKey: "showDeadline") }
-    UserDefaults.standard.removeObject(forKey: "showDeadline")
     let model = Model(projects: projects)
     try testLanguages(in: dir, model: model)
     try testLiveReadings(in: dir, projects: projects)
-    precondition(!model.showDeadline)
-    model.showDeadline.toggle()
-    precondition(Model(projects: projects).showDeadline)
-    model.showDeadline.toggle()
-    precondition(!Model(projects: projects).showDeadline)
     model.freeBytes = 21_500_000_000
     let diskData = """
     {"system":{"ts":\(now),"values":{"free":21500000000,"data":750000000000,"swap":18253611008,"used":17000000000,"runs":5},
@@ -235,13 +227,8 @@ func testPanel() throws {
     let scheduled = try JSONDecoder().decode(Report.self, from: Data(payload.utf8))
     precondition(scheduled.uiLanguage == "en")
     precondition(PanelTime.span(90000) == "1d 1h" && PanelTime.span(3900) == "1h 5m")
-    let recent = scheduled.subs[0].forecast.estimates![0]
-    precondition(recent.period == "10 min" && !recent.partial)
-    precondition(Panel(model: model).paceHint(recent, target: now + 3600, early: true).contains("0%"))
-    let partial = scheduled.subs[0].forecast.estimates![3]
-    precondition(partial.period == "24 h" && partial.partial)
-    precondition(Panel(model: model).paceHint(partial, target: now + 3600, early: true).contains("*"))
-    precondition(scheduled.copilot?.forecast?.visibleEstimates.map(\.abbreviation) == ["10m", "1h", "24h"])
+    precondition(scheduled.subs[0].forecast.text == "Announced")
+    precondition(scheduled.copilot?.forecast?.early == true)
     precondition(quotaPanel.activeAnnouncement(scheduled.subs[0]) == now + 3600)
     precondition(scheduled.subs.count == 3 && scheduled.news.count == 1 && scheduled.news[0].level == "soon")
     try testForecastRow(dir, model: model)
@@ -250,16 +237,13 @@ func testPanel() throws {
         local.load()
         local.tab = .all
         local.compact = false
-        for deadline in [false, true] {
-            local.showDeadline = deadline
-            let live = Panel(model: local).quotas
-                .font(.system(size: 12))
-                .padding(12)
-                .frame(width: 320)
-                .background { PanelBackground(transparency: local.transparency) }
-                .fixedSize()
-            try captureRow(live, to: dir.appendingPathComponent(deadline ? "deadline.png" : "live.png"))
-        }
+        let live = Panel(model: local).quotas
+            .font(.system(size: 12))
+            .padding(12)
+            .frame(width: 320)
+            .background { PanelBackground(transparency: local.transparency) }
+            .fixedSize()
+        try captureRow(live, to: dir.appendingPathComponent("live.png"))
     }
     let scores = """
     {"since":\(now-172800),"stats":[{"name":"Codex","hits":2,"misses":1,"unknown":0,"unpredicted":1},
@@ -508,59 +492,19 @@ private func captureRow<V: View>(_ view: V, to url: URL) throws {
 
 private func testForecastRow(_ dir: URL, model: Model) throws {
     let panel = Panel(model: model)
-    let now = model.now
-    let periods = [1.0 / 6, 1, 4, 24]
-    let calendar = Calendar.current
-    let today = calendar.startOfDay(for: Date(timeIntervalSince1970: now))
-    let days = [0, 1, 7, 28]
-    let samples = days.map { day in
-        let date = calendar.date(byAdding: .day, value: day, to: today)!
-        let empty = calendar.date(bySettingHour: 23, minute: 59, second: 0, of: date)!
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = day == 0 ? "HH:mm" : "MMM d, HH:mm"
-        return periods.map { hours in
-            Report.Estimate(hours: hours, span: min(hours * 3600, 1900), perHour: 3,
-                            level: "warn", text: "0% ≈" + formatter.string(from: empty),
-                            emptyAt: empty.timeIntervalSince1970)
-        }
+    let samples = [
+        Report.Forecast(level: "ok", text: "~38% left by Jan 3, 14:00"),
+        Report.Forecast(level: "warn", text: "0% at reset · lasts until ~Dec 31, 12:00 · 18%/day pace"),
+        Report.Forecast(level: "bad", text: "0% at reset · lasts until ~Dec 30, 18:00 · 14%/day pace"),
+    ]
+    for item in samples {
+        let actual = NSHostingView(rootView: panel.estimate(item).frame(width: 296, alignment: .leading).fixedSize()).fittingSize
+        precondition(actual.width <= 296 && actual.height > 0 && actual.height <= 30, "Unexpected forecast size: \(actual)")
     }
-    let deadline = now + 31 * 86400
-    let missing = Report.Estimate(hours: 1, span: 0, perHour: nil, level: "ok", text: "—")
-    let sparse = Report.Forecast(level: "ok", text: "", estimates: [samples[0][0], missing, samples[0][2]])
-    precondition(sparse.visibleEstimates.map(\.abbreviation) == ["10m"])
-    precondition(sparse.summaryEstimate?.abbreviation == "10m")
-    let session = Report.Forecast(level: "warn", text: "", estimates: Array(samples[0].prefix(3)))
-    precondition(session.summaryEstimate?.hours == 1)
-    let spare = Report.Estimate(hours: 24, span: 86400, perHour: 0, level: "ok", text: "≈42%")
-    precondition(spare.summary(target: deadline) == "≈42% left at \(PanelTime.moment(deadline))")
-    precondition(Report.Forecast(level: "ok", text: "", estimates: [missing]).summaryEstimate == nil)
-    precondition(samples[1][0].brief(at: now) == "0% ≈23:59⁺¹")
-    precondition(samples[3][0].brief(at: now) == "0% ≈23:59⁺²⁸")
-    precondition(samples[1][0].brief(at: samples[1][0].emptyAt! - 60) == "0% ≈23:59")
-    for (day, items) in zip(days, samples) {
-        let forecast = Report.Forecast(level: "warn", text: "", target: deadline, early: true, estimates: items)
-        let visible = forecast.visibleEstimates
-        precondition(visible.map(\.abbreviation) == ["10m", "1h", "24h"])
-        precondition(forecast.summaryEstimate?.hours == 24)
-        let empty = visible[2].emptyAt!
-        precondition(visible[2].summary(target: deadline) == "Runs out around \(PanelTime.moment(empty))")
-        model.showDeadline = true
-        let summary = NSHostingView(rootView: panel.estimate(forecast).fixedSize()).fittingSize
-        precondition(summary.width <= 296 && summary.height > 0 && summary.height <= 15)
-        model.showDeadline = false
-        let minLine = panel.forecastLine(visible, target: deadline, early: true,
-                                         shortDates: day > 0, tight: day > 0)
-        let size = NSHostingView(rootView: minLine.fixedSize()).fittingSize
-        precondition(size.width <= 296, "Three forecasts overflow the panel: \(size)")
-        let row = panel.estimate(forecast)
-        let actual = NSHostingView(rootView: row.frame(width: 296).fixedSize()).fittingSize
-        precondition(actual.height > 0 && actual.height <= 15, "Expected one line: \(actual)")
-    }
-    let examples = VStack(spacing: 10) {
+    let examples = VStack(alignment: .leading, spacing: 10) {
         ForEach(samples.indices, id: \.self) { i in
-            panel.estimate(Report.Forecast(level: "warn", text: "", target: deadline, early: true, estimates: samples[i]))
+            panel.estimate(samples[i])
         }
-    }.frame(width: 296).padding(12).background(Color(nsColor: .windowBackgroundColor))
+    }.frame(width: 296, alignment: .leading).padding(12).background(Color(nsColor: .windowBackgroundColor))
     try captureRow(examples, to: dir.appendingPathComponent("forecasts.png"))
 }
