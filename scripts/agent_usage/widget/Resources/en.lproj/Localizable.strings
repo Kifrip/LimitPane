@@ -224,7 +224,7 @@
 "collector_chance" = "possible reset reported by tracker, ~%1$@%%";
 "collector_mention" = "%1$@ · %2$@: reset mentioned";
 "collector_profile_down" = "Cannot reach %1$@ on X";
-"collector_reported" = "Gemini: quota reset reported";
+"collector_reported" = "%1$@: quota reset reported";
 "collector_chat" = "Chat";
 "collector_premium" = "Premium";
 "collector_monthly_drop" = "Copilot %1$@: monthly usage dropped sharply";

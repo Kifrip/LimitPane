@@ -965,6 +965,14 @@ class GeminiReset(unittest.TestCase):
         widget.add_profile(more, data, None, "Mohan", status=status)
         self.assertEqual([r["id"] for r in more["news"]], [row["id"]])
         self.assertIn("reset reported", more["news"][0]["title"])
+        codex_status = {"data": {"latest_reset": {"reset_type": "regular",
+                        "announced_at": widget.datetime.fromtimestamp(NOW-60, widget.UTC).isoformat(),
+                        "source": {"url": row["url"].replace("_mohansolo", "thsottiaux").replace(post["id"], "100003"), "type": "x_post"},
+                        "text": "OK. We're going, will be propagated by 6pm PST."}}}
+        codex = widget.build(old, [], {}, {}, None, {}, NOW)
+        widget.add_profile(codex, old, None, "Tibo", status=codex_status)
+        self.assertEqual([r["id"] for r in codex["news"]], ["tibo-100003"])
+        self.assertEqual(codex["news"][0]["title"], "Codex: quota reset reported")
 
 
 if __name__ == "__main__":

@@ -682,18 +682,20 @@ def add_profile(data, old, feed, name, history_rows=None, status=None):
     # tracker has covered it, do not resurrect it after cancellation/rollover.
     by_id = {r["id"]: r for r in old.get("news", []) if r.get("name") == name}
     by_id.update({r["id"]: r for r in posts or []})
-    if provider == "Gemini" and status:
+    if provider in ("Codex", "Gemini") and status:
         latest = (status.get("data") or {}).get("latest_reset")
         if isinstance(latest, dict):
             source = latest.get("source")
             ts = epoch(latest.get("announced_at"))
             url = link(source.get("url")) if isinstance(source, dict) else None
             match = re.fullmatch(r"https://x\.com/\w+/status/([0-9]{1,20})", url or "")
-            if (match and source.get("type") == "x_post" and latest.get("kind") == "reset"
-                    and latest.get("announced") is True and ts and start < ts <= now):
-                key = "mohan-" + match[1]
+            valid = (latest.get("kind") == "reset" and latest.get("announced") is True
+                     if provider == "Gemini"
+                     else latest.get("reset_type", "regular") in ("regular", "full"))
+            if match and source.get("type") == "x_post" and valid and ts and start < ts <= now:
+                key = name.lower() + "-" + match[1]
                 by_id[key] = {"id": key, "name": name, "level": "hint", "posted": ts,
-                              "title": tr("collector_reported"),
+                              "title": tr("collector_reported", provider),
                               "text": clean(latest.get("text")), "url": url}
     covered = {k: until for k, until in state.get("covered", {}).items() if until > now}
     for row in data["news"] + old.get("news", []) + (history_rows or []):
