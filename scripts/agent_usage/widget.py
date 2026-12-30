@@ -681,7 +681,9 @@ def add_profile(data, old, feed, name, history_rows=None, status=None):
     # Keep a recent hint through a transient failure or a busy timeline. Once a
     # tracker has covered it, do not resurrect it after cancellation/rollover.
     by_id = {r["id"]: r for r in old.get("news", []) if r.get("name") == name}
-    by_id.update({r["id"]: r for r in posts or []})
+    for row in posts or []:
+        if not by_id.get(row["id"], {}).get("rollout"):
+            by_id[row["id"]] = row
     if provider in ("Codex", "Gemini") and status:
         latest = (status.get("data") or {}).get("latest_reset")
         if isinstance(latest, dict):
@@ -694,7 +696,7 @@ def add_profile(data, old, feed, name, history_rows=None, status=None):
                      else latest.get("reset_type", "regular") in ("regular", "full"))
             if match and source.get("type") == "x_post" and valid and ts and start < ts <= now:
                 key = name.lower() + "-" + match[1]
-                by_id[key] = {"id": key, "name": name, "level": "hint", "posted": ts,
+                by_id[key] = {"id": key, "name": name, "level": "hint", "posted": ts, "rollout": True,
                               "title": tr("collector_reported", provider),
                               "text": clean(latest.get("text")), "url": url}
     covered = {k: until for k, until in state.get("covered", {}).items() if until > now}
@@ -702,11 +704,18 @@ def add_profile(data, old, feed, name, history_rows=None, status=None):
         if row.get("name") == provider and (key := post_id(row)):
             covered[key] = now + POST_TTL
     data[name.lower()]["covered"] = covered
+    # Public history can precede the actual account reset. Keep the rollout
+    # visible through the first low reading, without duplicating an active notice.
+    active = {post_id(r) for r in data["news"] if r["name"] == provider}
+    confirmed_at = max((d["at"] for sub, d in data.get("usageDrops", {}).items()
+                        if sub.split(" · ")[0] == provider and d["confirmed"]), default=0)
     for row in sorted(by_id.values(), key=lambda r: r["posted"], reverse=True):
-        if row["posted"] < start or now - row["posted"] >= POST_TTL:
+        if row["posted"] < start or row["posted"] <= confirmed_at or now - row["posted"] >= POST_TTL:
             continue
         key = post_id(row)
-        if key not in covered and f"{provider}/scheduled-{key}" not in data["retiredResets"]:
+        if row.get("rollout") and key not in active:
+            data["news"].append(row)
+        elif key not in covered and f"{provider}/scheduled-{key}" not in data["retiredResets"]:
             data["news"].append(row)
 
 
@@ -754,7 +763,7 @@ def account_drop(name, before, current, event, now):
 
 
 def account_drops(data, old):
-    """Two independent low readings suggest an early reset. Never schedule one."""
+    """Keep account evidence for scoring. Return only macOS notifications."""
     def readings(report):
         result = {s["name"]: s["week"] | {"ts": s["ts"]} for s in report.get("subs", [])
                   if s["name"] in INSTANCES}
@@ -762,6 +771,7 @@ def account_drops(data, old):
             result["Copilot"] = report["copilot"]
         return result
 
+    alerts = []
     previous = readings(old)
     events = old.get("usageDrops", {})
     for name, current in readings(data).items():
@@ -777,12 +787,13 @@ def account_drops(data, old):
         provider = name.split(" · ")[0]
         tier = tr("collector_chat") if current.get("kind") == "chat" else tr("collector_premium")
         title = tr("collector_monthly_drop", tier) if name == "Copilot" else tr("collector_weekly_drop", provider)
-        data["news"].append({
+        alerts.append({
             "name": tr("collector_usage", provider), "id": f"{provider.lower()}-drop-{event['at']}", "level": "soon",
             "title": title,
             "text": tr("collector_drop", f"{event['from']:.1f}", f"{event['to']:.1f}"),
             "url": None,
         })
+    return alerts
 
 
 def cadence(catalog, now):
@@ -1150,9 +1161,9 @@ def main():
             data["warning"] = None
             data["saved"] = saved_resets(None, accounts, now)
             data["cadence"] = []
+        alerts = account_drops(data, old)
         for name, feed in feeds.items():
             add_profile(data, old, feed, name, history_rows, statuses.get(PROFILES[name][0]))
-        account_drops(data, old)
         live = {name for name in reset_predictions.PROVIDERS
                 if statuses.get(name) or (name not in STATUS and catalog)}
         reset_predictions.update(data, {name: items for _, name, items in events(catalog)}, live)
@@ -1166,7 +1177,7 @@ def main():
         with contextlib.suppress(OSError):
             preview.unlink(missing_ok=True)
         rows = [r for r in data["news"] if r.get("title")]
-        rows += history_rows
+        rows += history_rows + alerts
         if catalog or SEEN.exists():  # The first run needs the history to stay quiet.
             notify(rows)
 

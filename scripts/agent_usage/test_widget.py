@@ -578,14 +578,14 @@ class Limits(unittest.TestCase):
         self.assertFalse(widget.usage_file(first)["providers"])
         def step(old, seconds, month):
             data = widget.build(old, [], {"copilot": month}, {}, None, {}, NOW + seconds)
-            widget.account_drops(data, old)
+            data["alerts"] = widget.account_drops(data, old)
             return data
         low = step(first, 180, read("account_a", 100))
-        self.assertIn("Copilot Chat", step(low, 360, read("account_a", 99))["news"][0]["title"])
+        self.assertIn("Copilot Chat", step(low, 360, read("account_a", 99))["alerts"][0]["title"])
         for other in (read("account_b", 100), read("account_a", 100, "premium_interactions"),
                       read("account_a", 100, size=300)):
             self.assertFalse(step(first, 180, other).get("usageDrops"))
-            self.assertFalse(step(low, 360, other)["news"])
+            self.assertFalse(step(low, 360, other)["alerts"])
 
     def test_copilot_source_failure_is_unknown(self):
         with mock.patch.object(widget, "codexbar", return_value=None), mock.patch.object(
@@ -853,35 +853,36 @@ class AccountDrops(unittest.TestCase):
             else:
                 subs.append({"name": name, "label": name, "week": limit, "short": None})
         data = widget.build(old, subs, accounts, feeds or {}, None, {}, NOW + offset)
-        widget.account_drops(data, old)
+        data["alerts"] = widget.account_drops(data, old)
         return data
 
     def test_account_drop_without_any_public_signal(self):
         start = self.read({}, 0, 74.49)
         low = self.read(start, 180, 0)
-        self.assertFalse(low["news"])
-        self.assertFalse(self.read(low, 360, 74)["news"])
+        self.assertFalse(low["alerts"])
+        self.assertFalse(self.read(low, 360, 74)["alerts"])
         self.assertFalse(self.read(start, 180, 0, NOW + 11 * DAY).get("usageDrops"))
         self.assertFalse(self.read(start, 180, 73).get("usageDrops"))
         confirmed = self.read(low, 360, 1)
-        self.assertIn("74.5%", confirmed["news"][0]["text"])
-        self.assertEqual(self.read(confirmed, 540, 2)["news"], confirmed["news"])
+        self.assertFalse(confirmed["news"])
+        self.assertIn("74.5%", confirmed["alerts"][0]["text"])
+        self.assertEqual(self.read(confirmed, 540, 2)["alerts"], confirmed["alerts"])
         self.assertNotIn("announcedResetAt", widget.usage_file(confirmed)["providers"][0]["windows"][0])
-        self.assertFalse(self.read(confirmed, 7500, 3)["news"])
+        self.assertFalse(self.read(confirmed, 7500, 3)["alerts"])
 
     def test_codex_sliding_week_with_clock_skew_then_stable(self):
         names = ("Codex",)
         start = self.read({}, 0, 35, NOW + 6 * DAY - 20, names)
         low = self.read(start, 180, 0, NOW + 180 + WEEK + 5, names)
-        self.assertFalse(low["news"])
+        self.assertFalse(low["alerts"])
         for offset, used in ((360, 0), (1500, 0), (1500, 2)):
             with self.subTest(offset=offset, used=used):
                 reset = NOW + offset + WEEK + 3
                 confirmed = self.read(low, offset, used, reset, names)
-                row, = confirmed["news"]
+                row, = confirmed["alerts"]
                 self.assertIn("35.0% → 0.0%", row["text"])
                 self.assertNotIn("deadline unchanged", row["text"])
-                self.assertEqual(self.read(confirmed, offset + 180, 3, reset, names)["news"], [row])
+                self.assertEqual(self.read(confirmed, offset + 180, 3, reset, names)["alerts"], [row])
 
     def test_simultaneous_drops_stay_separate_and_notify_once(self):
         names = ("Codex", "Claude", "Gemini · AG", "Copilot")
@@ -889,17 +890,18 @@ class AccountDrops(unittest.TestCase):
         low = self.read(start, 180, 2, names=names)
         duplicate = self.read(low, 180, 2, names=names)
         missed = self.read(duplicate, 360, None, names=names)
-        self.assertFalse(duplicate["news"] or missed["news"])
+        self.assertFalse(duplicate["alerts"] or missed["alerts"])
         confirmed = self.read(missed, 540, 5, names=names)
-        self.assertEqual(len({r["id"] for r in confirmed["news"]}), 4)
-        self.assertIn("Copilot Premium: monthly", confirmed["news"][-1]["title"])
-        self.assertFalse(any("scheduled" in row for row in confirmed["news"]))
+        self.assertFalse(confirmed["news"])
+        self.assertEqual(len({r["id"] for r in confirmed["alerts"]}), 4)
+        self.assertIn("Copilot Premium: monthly", confirmed["alerts"][-1]["title"])
+        self.assertFalse(any("scheduled" in row for row in confirmed["alerts"]))
         self.assertNotIn("announcedResetAt", json.dumps(widget.usage_file(confirmed)))
         with tempfile.TemporaryDirectory() as d, mock.patch.object(widget, "SEEN", Path(d)/"seen"), \
                 mock.patch.object(widget, "deliver", return_value=True) as deliver:
             widget.notify([])
-            widget.notify(confirmed["news"])
-            widget.notify(self.read(confirmed, 720, None, names=names)["news"])
+            widget.notify(confirmed["alerts"])
+            widget.notify(self.read(confirmed, 720, None, names=names)["alerts"])
             self.assertEqual(deliver.call_count, 4)
 
     def test_restarts_must_precede_original_deadline_on_both_polls(self):
@@ -908,14 +910,14 @@ class AccountDrops(unittest.TestCase):
                 start = self.read({}, 0, 80, NOW + 360, (name,))
                 for offset in (180, 360, 540):
                     low = self.read(start, offset, 0, NOW + offset + period, (name,))
-                    self.assertFalse(self.read(low, offset + 180, 1, NOW + offset + period, (name,))["news"])
+                    self.assertFalse(self.read(low, offset + 180, 1, NOW + offset + period, (name,))["alerts"])
                 early = self.read(start, 120, 0, NOW + 120 + period, (name,))
-                self.assertFalse(self.read(early, 240, 1, NOW + 120 + period, (name,))["news"])
+                self.assertFalse(self.read(early, 240, 1, NOW + 120 + period, (name,))["alerts"])
                 start = self.read({}, 0, 80, NOW + 3600, (name,))
                 early = self.read(start, 120, 0, NOW + 120 + period, (name,))
                 fast = self.read(early, 121, 1, NOW + 120 + period, (name,))
-                self.assertFalse(fast["news"])
-                self.assertTrue(self.read(fast, 240, 1, NOW + 120 + period, (name,))["news"])
+                self.assertFalse(fast["alerts"])
+                self.assertTrue(self.read(fast, 240, 1, NOW + 120 + period, (name,))["alerts"])
 
     def test_reject_stale_noise_and_unrelated_deadlines(self):
         start = self.read({}, 0, 20)
@@ -926,8 +928,8 @@ class AccountDrops(unittest.TestCase):
         low = self.read(start, 180, 5)
         for offset, used, reset in ((180 + widget.POST_TTL, 5, NOW + DAY * 4), (360, 11, NOW + DAY * 4),
                                     (360, 1, None), (360, 1, NOW + 5 * DAY)):
-            self.assertFalse(self.read(low, offset, used, reset)["news"])
-        self.assertTrue(self.read(low, 360, 10, NOW + DAY * 4 + 30)["news"])
+            self.assertFalse(self.read(low, offset, used, reset)["alerts"])
+        self.assertTrue(self.read(low, 360, 10, NOW + DAY * 4 + 30)["alerts"])
 
     def test_legacy_gemini_pending_and_confirmed_keep_original_id(self):
         low = self.read({}, 180, 0)
@@ -936,7 +938,7 @@ class AccountDrops(unittest.TestCase):
         for confirmed in (False, True):
             low["geminiDrop"]["confirmed"] = confirmed
             data = self.read(low, 360, 1)
-            self.assertEqual(data["news"][0]["id"], f"gemini-drop-{NOW + 180}")
+            self.assertEqual(data["alerts"][0]["id"], f"gemini-drop-{NOW + 180}")
             self.assertNotIn("geminiDrop", data)
 
     def test_real_future_announcement_survives_account_signal(self):
@@ -944,8 +946,38 @@ class AccountDrops(unittest.TestCase):
         low = self.read(start, 180, 0, names=("Codex",))
         feeds = {"Codex": {"data": {"scheduled_reset": {"scheduled_for": "2027-01-15T09:00:00Z"}}}}
         data = self.read(low, 360, 1, names=("Codex",), feeds=feeds)
-        self.assertEqual(len(data["news"]), 2)
+        self.assertEqual(len(data["news"]), 1)
+        self.assertEqual(len(data["alerts"]), 1)
         self.assertEqual(data["subs"][0]["earlyReset"], data["news"][0]["scheduled"])
+
+    def test_rollout_stays_until_confirmation_even_if_already_in_history(self):
+        for name, author, handle in (("Codex", "Tibo", "thsottiaux"), ("Gemini · AG", "Mohan", "_mohansolo")):
+            with self.subTest(name=name):
+                provider = name.split(" · ")[0]
+                post = dict(Tibo.post, id="123", created_timestamp=NOW+60, text="Resetting Gemini and Codex limits",
+                            author={"id": widget.PROFILES[author][1], "screen_name": handle})
+                feed = {"code": 200, "results": [post]}
+                url = widget.profile_posts(feed, NOW+120, author)[0]["url"]
+                status = {"data": {"latest_reset": {"kind": "reset", "announced": True,
+                          "announced_at": widget.datetime.fromtimestamp(NOW+60, widget.UTC).isoformat(),
+                          "source": {"url": url, "type": "x_post"}, "text": "Rollout started"}}}
+                history = [{"name": provider, "url": url, "id": "123"}]
+                start = self.read({}, 0, 99, names=(name,))
+                high = self.read(start, 120, 99, names=(name,))
+                widget.add_profile(high, start, None, author, history, status)
+                self.assertEqual([r["level"] for r in high["news"]], ["hint"])
+                low = self.read(high, 180, 0, names=(name,))
+                widget.add_profile(low, high, feed, author, history)
+                self.assertEqual(low["news"], high["news"])
+                confirmed = self.read(low, 360, 0, names=(name,))
+                widget.add_profile(confirmed, low, None, author, history, status)
+                self.assertFalse(confirmed["news"])
+                self.assertEqual(len(confirmed["alerts"]), 1)
+                self.assertTrue(confirmed["usageDrops"][name]["confirmed"])
+                again = self.read(confirmed, 540, 1, names=(name,))
+                widget.add_profile(again, confirmed, feed, author, history, status)
+                self.assertFalse(again["news"])
+                self.assertEqual(again["alerts"], confirmed["alerts"])
 
 
 class GeminiReset(unittest.TestCase):
